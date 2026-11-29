@@ -288,3 +288,67 @@ describe("gateway acceptance: the anonymous discovery server reaches no data", (
     expect(wire.paths).toEqual([]);
   });
 });
+
+describe("gateway acceptance: allPages through the list tools", () => {
+  // Three pages from the user endpoint; the middle one holds only other users' recordings.
+  const PAGES = [["rec-own", "rec-foreign"], ["rec-foreign", "rec-foreign"], ["rec-att"]];
+
+  function pagedApi() {
+    const requested: Array<[string, number | undefined]> = [];
+    const list = (method: string) => async (_upn: string, filters: { page?: number }) => {
+      requested.push([method, filters.page]);
+      const page = filters.page ?? 0;
+      return {
+        pageRecord: {
+          page,
+          pageSize: 50,
+          pagesCount: PAGES.length,
+          totalCount: 5,
+          nextPage: page + 1 < PAGES.length ? "https://api.example.com/next" : null,
+        },
+        recordings: (PAGES[page] ?? []).map((id) => STORE[id]!),
+      };
+    };
+    return {
+      requested,
+      api: {
+        listUserRecordings: list("listUserRecordings"),
+        listUserRecordingsWithInsights: list("listUserRecordingsWithInsights"),
+      },
+    };
+  }
+
+  it.each([
+    ["list_recordings", {}, "listUserRecordings"],
+    ["list_user_recordings", { upn: GATEWAY_CALLER }, "listUserRecordings"],
+    ["list_recordings_with_insights", {}, "listUserRecordingsWithInsights"],
+    [
+      "list_user_recordings_with_insights",
+      { upn: GATEWAY_CALLER },
+      "listUserRecordingsWithInsights",
+    ],
+  ])("%s walks past a page that holds only foreign recordings", async (tool, args, method) => {
+    const { api, requested } = pagedApi();
+    session = await connect(gatewayDeps(api));
+    const result = (await session.client.callTool({
+      name: tool,
+      arguments: { ...args, allPages: true },
+    })) as { content: Array<{ text: string }>; isError?: boolean };
+
+    expect(result.isError).toBeFalsy();
+    const body = JSON.parse(result.content[0]!.text) as {
+      recordings: Array<{ id: string }>;
+      count: number;
+      pagesFetched: number;
+      truncated: boolean;
+    };
+    expect(body.recordings.map((r) => r.id)).toEqual(["rec-own", "rec-att"]);
+    expect(body).toMatchObject({ count: 2, pagesFetched: 3, truncated: false });
+    expect(requested).toEqual([
+      [method, 0],
+      [method, 1],
+      [method, 2],
+    ]);
+    expect(result.content[0]!.text).not.toContain("Foreign");
+  });
+});

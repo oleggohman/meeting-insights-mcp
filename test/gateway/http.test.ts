@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parseErrorResponse } from "../../src/api/errors.js";
@@ -601,6 +601,41 @@ describe("anonymous discovery (secret, no Authorization)", () => {
       });
       expect(response.status).toBe(401);
       await response.body?.cancel();
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it("an Authorization header with an empty value on the wire is 401, never discovery", async () => {
+    const { base, touched } = await startUntouchable();
+    const { port } = new URL(base);
+    // Raw sockets, so no HTTP client can drop or rewrite the empty header.
+    for (const line of ["Authorization:", "Authorization: ", "authorization:\t"]) {
+      for (const body of [INITIALIZE(), rpc("tools/list"), rpc("ping")]) {
+        const reply = await new Promise<string>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const socket = connect(Number(port), "127.0.0.1", () => {
+            socket.write(
+              [
+                "POST /mcp HTTP/1.1",
+                "Host: 127.0.0.1",
+                "Accept: application/json, text/event-stream",
+                "Content-Type: application/json",
+                `${GATEWAY_SECRET_HEADER}: ${SECRET}`,
+                line,
+                `Content-Length: ${Buffer.byteLength(body)}`,
+                "Connection: close",
+                "",
+                body,
+              ].join("\r\n"),
+            );
+          });
+          socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+          socket.on("close", () => resolve(Buffer.concat(chunks).toString("utf8")));
+          socket.on("error", reject);
+        });
+        expect(reply.split("\r\n")[0]).toBe("HTTP/1.1 401 Unauthorized");
+        expect(reply).toContain('"message":"unauthorized"');
+      }
     }
     expect(touched).toEqual([]);
   });

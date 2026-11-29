@@ -131,7 +131,7 @@ export function createServer(deps: ServerDeps): McpServer {
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
   registerConnectionTool(server, run, { gateway, admin: access.mode === "gateway-admin" });
-  registerRecordingListTools(server, run);
+  registerRecordingListTools(server, run, { gateway });
   registerRecordingDetailTools(server, run);
   // The log tools read org-wide data: not available to a single gateway caller (admins get them).
   if (!gateway) registerLogTools(server, run);

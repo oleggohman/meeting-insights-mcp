@@ -78,9 +78,12 @@ const FILTER_SHAPE = {
     ),
 };
 
-const UPN_SHAPE = {
-  upn: z.string().trim().min(1).describe("User principal name (e.g. user@example.com)"),
-};
+const upnShape = (what: string) => ({ upn: z.string().trim().min(1).describe(what) });
+const UPN_SHAPE = upnShape("User principal name (e.g. user@example.com)");
+/** Gateway mode: the scoped API refuses any `upn` other than the caller. */
+const GATEWAY_UPN_SHAPE = upnShape(
+  "Your own email (the caller); other users are refused in gateway mode",
+);
 
 type ListArgs = RecordingFilters & { allPages?: boolean; maxItems?: number };
 
@@ -143,7 +146,54 @@ function description(spec: ListToolSpec): string {
   return `${spec.summary} Requires scopes: ${spec.scopes.join(" + ")}. ${insights}${COMMON_RULES}`;
 }
 
-export function registerRecordingListTools(server: McpServer, run: ToolRunner): void {
+const GATEWAY_UPN_RULE =
+  "In gateway mode `upn` must be your own email (the `caller` shown by check_connection); " +
+  "any other value is refused with NOT_PERMITTED.";
+
+/**
+ * Summaries per mode. The gateway texts describe what the scoped API serves (the caller's own
+ * recordings) and never name the caller: the tool list is the same for every gateway caller.
+ */
+const SUMMARIES = {
+  local: {
+    list_recordings: "Lists meeting recordings of the tenant (GET /recordings).",
+    list_user_recordings: "Lists the meeting recordings of one user (GET /recordings/user/{upn}).",
+    list_recordings_with_insights:
+      "Lists meeting recordings of the tenant together with their insights " +
+      "(GET /recordings/insights).",
+    list_user_recordings_with_insights:
+      "Lists the meeting recordings of one user together with their insights " +
+      "(GET /recordings/insights/user/{upn}).",
+  },
+  gateway: {
+    list_recordings:
+      "Lists your meeting recordings: the ones you own or attended (gateway mode: served from " +
+      "GET /recordings/user/{caller}, never the whole tenant).",
+    list_user_recordings:
+      "Lists your own meeting recordings (GET /recordings/user/{upn}). " +
+      `${GATEWAY_UPN_RULE} Same result as list_recordings.`,
+    list_recordings_with_insights:
+      "Lists your meeting recordings (owned or attended) together with their insights " +
+      "(gateway mode: served from GET /recordings/insights/user/{caller}).",
+    list_user_recordings_with_insights:
+      "Lists your own meeting recordings with their insights " +
+      `(GET /recordings/insights/user/{upn}). ${GATEWAY_UPN_RULE} ` +
+      "Same result as list_recordings_with_insights.",
+  },
+} as const;
+
+export interface RecordingListToolOptions {
+  /** Gateway mode (a scoped caller, not an admin): describe the caller's own recordings. */
+  readonly gateway?: boolean;
+}
+
+export function registerRecordingListTools(
+  server: McpServer,
+  run: ToolRunner,
+  options: RecordingListToolOptions = {},
+): void {
+  const summaries = options.gateway ? SUMMARIES.gateway : SUMMARIES.local;
+  const upnShape = options.gateway ? GATEWAY_UPN_SHAPE : UPN_SHAPE;
   const metadata = [SCOPES.metadata] as const;
   const withInsights = [SCOPES.metadata, SCOPES.insights] as const;
 
@@ -168,7 +218,7 @@ export function registerRecordingListTools(server: McpServer, run: ToolRunner): 
       {
         title: spec.title,
         description: description(spec),
-        inputSchema: strictInput({ ...UPN_SHAPE, ...FILTER_SHAPE }),
+        inputSchema: strictInput({ ...upnShape, ...FILTER_SHAPE }),
         annotations: READ_ONLY_ANNOTATIONS,
       },
       ({ upn, ...args }) =>
@@ -179,7 +229,7 @@ export function registerRecordingListTools(server: McpServer, run: ToolRunner): 
     {
       name: "list_recordings",
       title: "List recordings",
-      summary: "Lists meeting recordings of the tenant (GET /recordings).",
+      summary: summaries.list_recordings,
       scopes: metadata,
     },
     (ctx, filters) => ctx.api.listRecordings(filters),
@@ -188,7 +238,7 @@ export function registerRecordingListTools(server: McpServer, run: ToolRunner): 
     {
       name: "list_user_recordings",
       title: "List a user's recordings",
-      summary: "Lists the meeting recordings of one user (GET /recordings/user/{upn}).",
+      summary: summaries.list_user_recordings,
       scopes: metadata,
     },
     (ctx, upn, filters) => ctx.api.listUserRecordings(upn, filters),
@@ -197,9 +247,7 @@ export function registerRecordingListTools(server: McpServer, run: ToolRunner): 
     {
       name: "list_recordings_with_insights",
       title: "List recordings with insights",
-      summary:
-        "Lists meeting recordings of the tenant together with their insights " +
-        "(GET /recordings/insights).",
+      summary: summaries.list_recordings_with_insights,
       scopes: withInsights,
     },
     (ctx, filters) => ctx.api.listRecordingsWithInsights(filters),
@@ -208,9 +256,7 @@ export function registerRecordingListTools(server: McpServer, run: ToolRunner): 
     {
       name: "list_user_recordings_with_insights",
       title: "List a user's recordings with insights",
-      summary:
-        "Lists the meeting recordings of one user together with their insights " +
-        "(GET /recordings/insights/user/{upn}).",
+      summary: summaries.list_user_recordings_with_insights,
       scopes: withInsights,
     },
     (ctx, upn, filters) => ctx.api.listUserRecordingsWithInsights(upn, filters),

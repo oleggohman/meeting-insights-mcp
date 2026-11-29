@@ -4,7 +4,15 @@ import { MeetingInsightsError } from "../../src/api/errors.js";
 import type { RecordingsPage } from "../../src/api/types.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import type { MeetingInsightsApi, ServerDeps } from "../../src/server.js";
-import { connect, memoryLogger, resultText } from "../helpers.js";
+import {
+  connect,
+  GATEWAY_ADMIN,
+  GATEWAY_CALLER,
+  gatewayConfig,
+  gatewayDeps,
+  memoryLogger,
+  resultText,
+} from "../helpers.js";
 
 const LIST_PAGE = JSON.parse(
   readFileSync(new URL("../fixtures/recordings-list.json", import.meta.url), "utf8"),
@@ -118,6 +126,63 @@ describe("recording list tools: listing", () => {
       expect(description).toMatch(/pages of 50/);
       expect(description).not.toMatch(/pages of 100/);
     }
+  });
+});
+
+describe("recording list tools: wording per mode", () => {
+  type Listed = { description?: string; inputSchema: object };
+  const TENANT_WIDE = /of the tenant|of one user|\(GET \/recordings(\/insights)?\)/;
+
+  async function listed(d: ServerDeps): Promise<Record<string, Listed>> {
+    const { client, close } = await connect(d);
+    const { tools } = await client.listTools();
+    await close();
+    return Object.fromEntries(tools.map((t) => [t.name, t]));
+  }
+  const upnText = (tool: Listed) =>
+    (tool.inputSchema as { properties: { upn: { description: string } } }).properties.upn
+      .description;
+
+  it("local mode describes tenant-wide and per-user lists", async () => {
+    const tools = await listed(deps(fakeApi()));
+    expect(tools.list_recordings!.description).toMatch(/of the tenant \(GET \/recordings\)/);
+    expect(tools.list_recordings_with_insights!.description).toMatch(/of the tenant/);
+    expect(tools.list_user_recordings!.description).toMatch(/of one user/);
+    expect(tools.list_user_recordings_with_insights!.description).toMatch(/of one user/);
+    expect(upnText(tools.list_user_recordings!)).toMatch(/^User principal name/);
+    for (const spec of TOOLS) expect(tools[spec.name]!.description).not.toMatch(/gateway/i);
+  });
+
+  it("gateway mode describes only the caller's own recordings, without naming the caller", async () => {
+    const tools = await listed(gatewayDeps({}));
+    for (const spec of TOOLS) {
+      const tool = tools[spec.name]!;
+      expect(tool.description, spec.name).toMatch(/^Lists your (own )?meeting recordings/);
+      expect(tool.description, spec.name).not.toMatch(TENANT_WIDE);
+      // The tool list is the same for every caller (and for unsigned discovery).
+      expect(JSON.stringify(tool), spec.name).not.toContain(GATEWAY_CALLER);
+      for (const scope of spec.scopes) expect(tool.description).toContain(scope);
+      expect(tool.description).toMatch(/pages of 50/);
+      if (spec.user) {
+        expect(tool.description).toMatch(/`upn` must be your own email/);
+        expect(tool.description).toMatch(/NOT_PERMITTED/);
+        expect(upnText(tool)).toMatch(/^Your own email/);
+        expect(tool.inputSchema).toMatchObject({ required: ["upn"] });
+      }
+    }
+    expect(tools.list_recordings!.description).toMatch(/own or attended/);
+    expect(tools.list_recordings!.description).toMatch(/never the whole tenant/);
+    expect(tools.list_recordings_with_insights!.description).toMatch(/owned or attended/);
+  });
+
+  it("a gateway admin keeps the local wording", async () => {
+    const local = await listed(deps(fakeApi()));
+    const admin = await listed({
+      ...deps(fakeApi()),
+      config: gatewayConfig({ MeetingInsights_GATEWAY_ADMIN_EMAILS: GATEWAY_ADMIN }),
+      access: { mode: "gateway-admin", caller: GATEWAY_ADMIN },
+    });
+    for (const spec of TOOLS) expect(admin[spec.name]).toEqual(local[spec.name]);
   });
 });
 

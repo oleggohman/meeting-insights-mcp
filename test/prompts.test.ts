@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig, type Config } from "../src/config.js";
 import type { MeetingInsightsApi, ServerDeps } from "../src/server.js";
-import { connect, gatewayDeps, memoryLogger } from "./helpers.js";
+import { connect, GATEWAY_ADMIN, gatewayConfig, gatewayDeps, memoryLogger } from "./helpers.js";
 
 type Client = Awaited<ReturnType<typeof connect>>["client"];
 
@@ -446,6 +446,52 @@ describe("prompts in gateway mode", () => {
     );
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/audit_review/);
+  });
+
+  it("meetings_digest is described and rendered for the caller's own meetings", async () => {
+    await withClient(gatewayDeps({}), async (c) => {
+      const { prompts } = await c.listPrompts();
+      const digest = prompts.find((p) => p.name === "meetings_digest")!;
+      expect(digest.description).toMatch(/^Digest of your meetings in a period/);
+      expect(digest.description).not.toMatch(/everyone|a user's/);
+      const upn = digest.arguments!.find((a) => a.name === "upn")!;
+      expect(upn.required ?? false).toBe(false);
+      expect(upn.description).toMatch(/^Your own email/);
+      expect(upn.description).toMatch(/may be omitted/);
+      expect(upn.description).not.toMatch(/all users/);
+
+      const text = await render(c, "meetings_digest", {});
+      expect(text).toMatch(/^Write a digest of your meetings /);
+      expect(text).not.toMatch(/all users/);
+      expect(toolCalls(text).filter((call) => call.name === "list_recordings")).toHaveLength(1);
+
+      const own = await render(c, "meetings_digest", { upn: "user.one@example.com" });
+      expect(own).toMatch(/^Write a digest of your meetings /);
+      const calls = toolCalls(own).filter((call) => call.name === "list_user_recordings");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.args).toMatchObject({ upn: "user.one@example.com" });
+    });
+  });
+
+  it("local mode and a gateway admin keep the tenant-wide meetings_digest wording", async () => {
+    const admin: ServerDeps = {
+      ...deps().d,
+      config: gatewayConfig({ MeetingInsights_GATEWAY_ADMIN_EMAILS: GATEWAY_ADMIN }),
+      access: { mode: "gateway-admin", caller: GATEWAY_ADMIN },
+    };
+    for (const d of [deps().d, admin]) {
+      await withClient(d, async (c) => {
+        const { prompts } = await c.listPrompts();
+        const digest = prompts.find((p) => p.name === "meetings_digest")!;
+        expect(digest.description).toMatch(/^Digest of a user's \(or everyone's\) meetings/);
+        expect(digest.arguments!.find((a) => a.name === "upn")!.description).toMatch(
+          /omit for all users/,
+        );
+        expect(await render(c, "meetings_digest", {})).toMatch(
+          /^Write a digest of the meetings of all users /,
+        );
+      });
+    }
   });
 
   it("every tool named in a gateway prompt is registered in gateway mode", async () => {

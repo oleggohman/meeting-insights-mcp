@@ -72,7 +72,9 @@ Meeting content is often confidential, and transcripts are long.
 | Error | Meaning | Do |
 |---|---|---|
 | `Configuration error: …` | Server env vars missing or invalid | Tell the user which `MeetingInsights_*` variables to set (only `MeetingInsights_CLIENT_ID` and `MeetingInsights_CLIENT_SECRET` are required; `MeetingInsights_HOST` defaults to `emea.meetinginsights.com`). When the server runs as the plugin, these come from the plugin settings: the user sets Client ID, Client secret and the hosts in `/plugin` (plugin settings), not in the shell; see the plugin README. |
+| No `meeting-insights` tools available at all | The plugin is enabled but not configured: Claude Code does not start the server while the required Client ID / Client secret are unset | Tell the user to open `/plugin` → **meeting-insights**, set Client ID and Client secret, then reconnect with `/mcp` or restart Claude Code. |
 | `INVALID_CLIENT_CREDENTIALS` (401) | Wrong/expired client secret | Ask the user to check the client ID/secret. |
+| Every API call fails (e.g. 401/404) although a token was issued | Wrong API host for the tenant: the host defaults to EMEA (`emea.meetinginsights.com`) | Run `check_connection`, show `hosts.api`, and ask the user to set the host for their region/installation (plugin setting **Meeting Insights host**, or `MeetingInsights_HOST` for a manual setup). |
 | `INSUFFICIENT_PERMISSIONS` (403) | Scope missing | `check_connection`, report missing scopes. |
 | `RESOURCE_NOT_FOUND` (404) | Wrong id, or insight/template id from the wrong field | Re-check ids (see `templateId` rule). |
 | `INVALID_REQUEST` (400) | Bad parameters | Check dates are ISO 8601 with offset, enums, page bounds. |

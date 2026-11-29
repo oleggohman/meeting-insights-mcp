@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import pkg from "../package.json" with { type: "json" };
+import { DEFAULT_HOST, DEFAULT_IAM_HOST } from "../src/config.js";
 import { VERSION } from "../src/version.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -85,14 +86,35 @@ describe("Claude Code plugin manifest", () => {
     const manifest = readJson(".claude-plugin/plugin.json");
     expect(manifest.userConfig).toEqual(USER_CONFIG);
     const config = manifest.userConfig as Record<string, Record<string, unknown>>;
-    // Only the client secret is sensitive (masked, kept in the system credential store).
+    // Only the client secret is sensitive: masked, and stored in the macOS Keychain or, on other
+    // platforms, in Claude Code's credentials file ~/.claude/.credentials.json; never in settings.json.
     expect(
       Object.entries(config)
         .filter(([, v]) => v.sensitive === true)
         .map(([k]) => k),
     ).toEqual(["client_secret"]);
+    // The plugin defaults must match the server's own defaults.
+    expect(config.host?.default).toBe(DEFAULT_HOST);
+    expect(config.iam_host?.default).toBe(DEFAULT_IAM_HOST);
+    const allowedKeys = [
+      "type",
+      "title",
+      "description",
+      "required",
+      "default",
+      "sensitive",
+      "options",
+      "multiple",
+      "min",
+      "max",
+    ];
     for (const [key, value] of Object.entries(config)) {
       expect(key).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
+      for (const field of Object.keys(value)) {
+        expect(allowedKeys, `userConfig.${key}.${field} is not an allowed option key`).toContain(
+          field,
+        );
+      }
       expect(value.type).toBe("string");
       expect(typeof value.title).toBe("string");
       expect(typeof value.description).toBe("string");

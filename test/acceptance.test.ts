@@ -193,7 +193,7 @@ describe("acceptance: empty results", () => {
   });
 });
 
-describe("acceptance: empty env vars (as .mcp.json ${VAR:-} expands them)", () => {
+describe("acceptance: required env vars set to empty strings", () => {
   it("starts, lists tools and returns a config error naming the required vars, without fetching", async () => {
     const { fetch, requests } = fakeFetch();
     const empty = {

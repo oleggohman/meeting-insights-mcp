@@ -14,6 +14,7 @@ The server never writes to Meeting Insights. Every tool is annotated `readOnlyHi
 ## Prerequisites
 
 - **Node.js 20 or later** to run the server. (Working on the code needs Node.js 22.12 or later; see [Development](#development).)
+- **Claude Code 2.1.207 or later** for the plugin (it uses plugin `userConfig`). The plugin's rows in `/config` need Claude Code 2.1.269 or later. Manual setup has no such requirement.
 - **An API application in Meeting Insights.** Create it in **Meeting Insights → Admin Settings → Integrations → API Configuration** and grant it the scopes for what you want to use:
 
   | Scope               | Gives access to                               |
@@ -40,7 +41,7 @@ The server reads its configuration from six environment variables, and from noth
 
 Hosts must be HTTPS hostnames. `http://`, ports, paths, query strings and credentials in the URL are rejected. The server never follows redirects, so the secret and the bearer token only ever reach the configured hosts.
 
-If a required variable (`MeetingInsights_CLIENT_ID` or `MeetingInsights_CLIENT_SECRET`) is missing, the server still starts and lists its tools, and every tool call returns an error that names the missing variables.
+When you run the server yourself (manual setup), a missing required variable (`MeetingInsights_CLIENT_ID` or `MeetingInsights_CLIENT_SECRET`) does not stop it: the server starts and lists its tools, and every tool call returns an error that names the missing variables. The plugin behaves differently: Claude Code does not start the server until the required plugin settings are filled in, so no tools appear at all (see [Troubleshooting](#troubleshooting)).
 
 ## Install
 
@@ -60,25 +61,22 @@ If the marketplace is already added, refresh it first:
 /plugin install meeting-insights@oleggohman-cc-things
 ```
 
+The plugin needs Claude Code 2.1.207 or later (plugin `userConfig`); its rows in `/config` need 2.1.269 or later.
+
 The plugin starts the bundled server (`dist/index.js`) with `node`. When you install or enable it, Claude Code (and the Claude desktop app) asks for its settings, so you do not need to export anything in your shell:
 
-- **Client ID** and **Client secret** (required). The secret is masked and kept in the system credential store (the macOS Keychain, for example), not in a settings file.
-- **Meeting Insights host** (default `emea.meetinginsights.com`) and **IAM (token) host** (default `iam.audiocodesaas.com`). Keep the defaults unless you use another region or installation.
+- **Client ID** and **Client secret** (required). The secret is masked and stored in the macOS Keychain, or on other platforms in Claude Code's credentials file `~/.claude/.credentials.json`; never in `settings.json`.
+- **Meeting Insights host** (default `emea.meetinginsights.com`, the EMEA SaaS region) and **IAM (token) host** (default `iam.audiocodesaas.com`). Keep the defaults unless your tenant is in another region or installation; then set the host here.
 
-To change them later, open the plugin's settings in `/plugin`. The non-secret fields also appear in `/config`.
+Until Client ID and Client secret are set, Claude Code does not start the server and no `meeting-insights` tools appear. To set or change the settings later, open `/plugin` → **meeting-insights** and edit them, then reconnect the server with `/mcp` or restart Claude Code. The non-secret fields also appear in `/config`.
 
 `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` remain optional environment variables: the plugin passes them through from the environment Claude Code runs in, if they are set.
 
 The plugin also installs the `meeting-insights` skill.
 
-Without the plugin (manual setup below), the server takes its settings from environment variables. Export them in your shell profile:
+#### Upgrading from 0.1.0
 
-```sh
-export MeetingInsights_CLIENT_ID="<client id>"
-export MeetingInsights_CLIENT_SECRET="<client secret>"
-export MeetingInsights_HOST="emea.meetinginsights.com"   # optional; this is the default (EMEA SaaS region)
-export MeetingInsights_IAM_HOST="iam.audiocodesaas.com"   # optional; this is the default
-```
+Version 0.2.0 takes its settings from the plugin settings. The plugin no longer reads `MeetingInsights_CLIENT_ID`, `MeetingInsights_CLIENT_SECRET`, `MeetingInsights_HOST` or `MeetingInsights_IAM_HOST` exported in your shell. After upgrading, open `/plugin` → **meeting-insights**, enter the Client ID, the Client secret and, if you used non-default hosts, the hosts, then reconnect the server with `/mcp` or restart Claude Code. Until you do, no `meeting-insights` tools appear. The host now defaults to the EMEA region (`emea.meetinginsights.com`): if your tenant is outside EMEA, set the **Meeting Insights host** there. You can then remove the exported variables from your shell profile, unless a manual setup still uses them. `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` are still read from the environment.
 
 ### Manual setup
 
@@ -88,9 +86,19 @@ Clone the repository. The bundle `dist/index.js` is committed, so no build is ne
 git clone https://github.com/oleggohman/meeting-insights-mcp.git
 ```
 
-Then register the server with Claude Code. Export the variables first (as shown above) and pass them by reference:
+Without the plugin, the server takes its settings from environment variables. Export them in your shell profile:
 
 ```sh
+export MeetingInsights_CLIENT_ID="<client id>"
+export MeetingInsights_CLIENT_SECRET="<client secret>"
+export MeetingInsights_HOST="emea.meetinginsights.com"   # optional; this is the default (EMEA SaaS region)
+export MeetingInsights_IAM_HOST="iam.audiocodesaas.com"   # optional; this is the default
+```
+
+Then register the server with Claude Code and pass the variables by reference:
+
+```sh
+# The MeetingInsights_HOST and MeetingInsights_IAM_HOST lines are optional; drop them to use the defaults.
 claude mcp add meeting-insights \
   -e MeetingInsights_CLIENT_ID="$MeetingInsights_CLIENT_ID" \
   -e MeetingInsights_CLIENT_SECRET="$MeetingInsights_CLIENT_SECRET" \
@@ -200,11 +208,13 @@ The server follows the live API where it differs from the published OpenAPI spec
 
 **Start with `check_connection`.** It shows whether the configuration loads, whether a token can be obtained, and which scopes work.
 
-- **A config error naming variables.** A required variable is unset or empty in the environment, or a host is not a valid HTTPS hostname. Fix it and restart the MCP server (in Claude Code, restart the session or reconnect the server with `/mcp`).
+- **No `meeting-insights` tools at all (plugin).** The plugin is enabled but not configured: Claude Code does not start the server while the required Client ID and Client secret are unset. Open `/plugin` → **meeting-insights**, set **Client ID** and **Client secret**, then reconnect the server with `/mcp` or restart Claude Code.
+- **A config error naming variables.** A required setting is missing, or a host is not a valid HTTPS hostname. With the plugin, fix it in the plugin settings (`/plugin` → **meeting-insights**); with manual setup, fix the variable in the server's environment. Then restart the MCP server (in Claude Code, restart the session or reconnect the server with `/mcp`).
+- **Every API call fails (for example 401 or 404) although a token was issued.** The host defaults to the EMEA region (`emea.meetinginsights.com`). Check `hosts.api` in the `check_connection` output and set the host for your region or installation: the **Meeting Insights host** plugin setting, or `MeetingInsights_HOST` with manual setup.
 - **`INSUFFICIENT_PERMISSIONS (HTTP 403)` or `FORBIDDEN` for a scope.** The API application lacks that scope. Add it in **Admin Settings → Integrations → API Configuration**. The error message names the scopes the tool needs.
-- **"token endpoint blocked or unreachable".** Check `MeetingInsights_IAM_HOST`. Use the default `iam.audiocodesaas.com`. Do not use the IAM URL from the Meeting Insights web app's configuration (an Azure Front Door host): its WAF blocks script clients and answers with an HTML 403.
+- **"token endpoint blocked or unreachable".** Check the IAM host (the **IAM (token) host** plugin setting, or `MeetingInsights_IAM_HOST` with manual setup). Use the default `iam.audiocodesaas.com`. Do not use the IAM URL from the Meeting Insights web app's configuration (an Azure Front Door host): its WAF blocks script clients and answers with an HTML 403.
 - **Corporate proxy.** Node's built-in `fetch` ignores `HTTP_PROXY` and `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set (Node 24 or later). Add it, together with the proxy variables, to the server's environment, for example in the `env` block of a manual `.mcp.json` setup or in the shell environment Claude Code starts from.
-- **`TIMEOUT`.** A request took longer than `MeetingInsights_TIMEOUT_MS` (30 s by default). Narrow the period or the page size, or raise the timeout.
+- **`TIMEOUT`.** A request took longer than `MeetingInsights_TIMEOUT_MS` (30 s by default). Narrow the period or the page size, or raise the timeout (an environment variable in both setups; the plugin passes it through from the environment Claude Code runs in).
 - **`RATE_LIMIT_EXCEEDED (HTTP 429)`.** The server retries a 429 up to 3 times, honouring `Retry-After`. When the API asks to wait longer than 30 seconds it does not retry at all, and the error says how long the API asked to wait. Wait that long (or a little, when no wait is named) and narrow the request.
 - **An insight or transcript is missing on a fresh meeting.** See [Readiness](#readiness).
 - **More detail.** Set `MeetingInsights_LOG_LEVEL=debug`. Logs go to stderr, with the secret and tokens redacted.

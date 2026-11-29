@@ -153,9 +153,9 @@
 - Modify: `src/index.ts`
 - Modify: `test/index.test.ts`
 
-- [ ] write tests first: spawned server with mode `gateway` and a local JWKS answers `/healthz`; gateway mode with missing gateway settings, or with the API credentials missing, exits non-zero naming them and answers no stdio `initialize`; unknown mode exits non-zero; unset/`local` mode still serves stdio exactly as before (including the config-error behaviour); SIGTERM/SIGINT close the HTTP server and exit 0; the gateway secret is in the logger redaction set
-- [ ] implement the switch (stdio path untouched)
-- [ ] run tests — must pass before task 7
+- [x] write tests first: spawned server with mode `gateway` and a local JWKS answers `/healthz`; gateway mode with missing gateway settings, or with the API credentials missing, exits non-zero naming them and answers no stdio `initialize`; unknown mode exits non-zero; unset/`local` mode still serves stdio exactly as before (including the config-error behaviour); SIGTERM/SIGINT close the HTTP server and exit 0; the gateway secret is in the logger redaction set
+- [x] implement the switch (stdio path untouched)
+- [x] run tests — must pass before task 7
 
 ### Task 7: Docker image and gateway examples
 

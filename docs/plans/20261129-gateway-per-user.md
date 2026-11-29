@@ -175,11 +175,11 @@
 **Files:**
 - Modify: `package.json`, `package-lock.json`, `.claude-plugin/plugin.json`, `skills/meeting-insights/SKILL.md` (version), `THIRD_PARTY_NOTICES`, `dist/index.js`
 
-- [ ] rebase onto `main` with 0.2.3 merged; resolve conflicts; full suite green
-- [ ] bump to 0.3.0 (root version fields only)
-- [ ] regenerate `THIRD_PARTY_NOTICES` for every newly bundled package (expected: `jose`, `@hono/node-server`, and `hono` if esbuild keeps it) so the packaging test passes
-- [ ] `npm run build && npm run check:dist`
-- [ ] run tests — must pass before task 9
+- [x] rebase onto `main` with 0.2.3 merged; resolve conflicts; full suite green
+- [x] bump to 0.3.0 (root version fields only)
+- [x] regenerate `THIRD_PARTY_NOTICES` for every newly bundled package (expected: `jose`, `@hono/node-server`, and `hono` if esbuild keeps it) so the packaging test passes (already complete from task 6; re-checked against the bundle after the rebase, no change needed)
+- [x] `npm run build && npm run check:dist`
+- [x] run tests — must pass before task 9
 
 ### Task 9: Verify acceptance criteria
 - [ ] every design anti-goal has a passing test (list test names in the progress log)

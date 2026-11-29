@@ -1,6 +1,6 @@
 ---
 name: meeting-insights
-version: 0.2.3
+version: 0.3.0
 description: Use when the user asks about meetings recorded in AudioCodes Meeting Insights (Teams/Zoom recordings, "latest meetings", a meeting's summary, action items, decisions, Q&A or transcript, Meeting Insights audit or API logs), and before using, configuring or debugging any meeting-insights MCP tool (including "MeetingInsights_* is not set" errors).
 ---
 

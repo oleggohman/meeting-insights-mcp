@@ -200,8 +200,26 @@ describe("createCallerVerifier", () => {
       const pem = publicKey.export({ type: "spki", format: "pem" });
       const signingInput = `${b64({ alg: "HS256", kid: keyA.kid })}.${b64(payload())}`;
       const signature = createHmac("sha256", pem).update(signingInput).digest("base64url");
-      await expectAuthError(verify(`Bearer ${signingInput}.${signature}`));
+      const error = await expectAuthError(verify(`Bearer ${signingInput}.${signature}`));
+      // Refused by the algorithm allow-list, before any key is tried.
+      expect(error.reason).toBe("ERR_JOSE_ALG_NOT_ALLOWED");
     });
+
+    it.each(["RS512", "PS256"])(
+      "%s, validly signed with a key the JWKS publishes for that algorithm",
+      async (alg) => {
+        const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
+        const kid = `kid-${alg}`;
+        jwksKeys = [keyA.publicJwk, { ...(await exportJWK(publicKey)), kid, alg, use: "sig" }];
+        const jwksUrl = await startJwks();
+        const verify = createCallerVerifier({ jwksUrl, issuer: ISSUER, audience: AUDIENCE });
+        const token = await new SignJWT(payload())
+          .setProtectedHeader({ alg, kid })
+          .sign(privateKey);
+        const error = await expectAuthError(verify(`Bearer ${token}`));
+        expect(error.reason).toBe("ERR_JOSE_ALG_NOT_ALLOWED");
+      },
+    );
 
     it("unknown kid", async () => {
       const verify = await verifier();

@@ -124,7 +124,7 @@ The MCP container runs on the LiteLLM network with the API keys and the three `M
 ## Verified facts (live, read-only, 2026-11-29)
 
 - `/recordings/user/{email}` and `/recordings/insights/user/{email}` return recordings the user **owns or attended** (a meeting the test user only attended was returned). This matches the single-recording rule.
-- `participants[]` entries carry `email` (42 of 42 sampled), next to `userId`, `displayName`, `isExternal`, `name`, `azureOid`; `meetingOwner` carries `email`.
+- `participants[]` entries carry `email` (all sampled entries), next to `userId`, `displayName`, `isExternal`, `name`, `azureOid`; `meetingOwner` carries `email`.
 - The recordings list endpoints reject `limit` above 50 (`400 INVALID_REQUEST`). Fixed separately in 0.2.3; gateway mode inherits the fix.
 
 ## Calls made after the builder check

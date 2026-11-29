@@ -9,7 +9,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { ConfigResult } from "../config.js";
+import { canonicalEmail, type ConfigResult } from "../config.js";
 import type { Logger } from "../logger.js";
 import {
   createServer,
@@ -75,8 +75,8 @@ export interface GatewayServer {
  * The per-request server deps. The scoped API and `access` are built from the same `caller`
  * here and only here, so they can never name different callers.
  *
- * This is also the only place that decides an admin caller: an exact (trimmed, lower-cased)
- * match in MeetingInsights_GATEWAY_ADMIN_EMAILS gets the org-wide API and gateway-admin access,
+ * This is also the only place that decides an admin caller: an exact (canonical, see
+ * `canonicalEmail`) match in MeetingInsights_GATEWAY_ADMIN_EMAILS gets the org-wide API and gateway-admin access,
  * the same data and tools as local mode. It is the only unscoped gateway path; discovery
  * requests never get here.
  */
@@ -88,7 +88,9 @@ export function buildRequestDeps(options: {
   logger: Logger;
 }): ServerDeps {
   const { config, base, caller, cache, logger } = options;
-  const normalized = caller.trim().toLowerCase();
+  // The same canonical form as the verifier and the admin list; a malformed caller is not
+  // admin and is refused by createScopedApi below.
+  const normalized = canonicalEmail(caller);
   if (normalized && config.config.gateway.adminEmails.includes(normalized)) {
     // No email above debug.
     logger.info("gateway: admin caller");

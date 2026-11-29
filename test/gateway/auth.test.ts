@@ -258,6 +258,31 @@ describe("createCallerVerifier", () => {
       expect(error.message).toBe("unauthorized");
     });
 
+    // A claim that only looks like an address is refused, never folded onto that address.
+    it.each([
+      ["Kelvin sign", "mi\u212Ae@example.com"],
+      ["trailing zero width no-break space", "mike@example.com\uFEFF"],
+      ["leading no-break space", "\u00A0mike@example.com"],
+      ["trailing line separator", "mike@example.com\u2028"],
+      ["trailing newline", "mike@example.com\n"],
+      ["leading tab", "\tmike@example.com"],
+      ["whitespace other than spaces only", "\t\n"],
+      ["decomposed (NFD) letter", "jo\u0308rg@example.com"],
+      ["no @", "mike"],
+      ["two @", "mike@example.com@example.com"],
+    ])("malformed email claim: %s", async (_label, email) => {
+      const verify = await verifier();
+      const error = await expectAuthError(verify(`Bearer ${await sign({ claims: { email } })}`));
+      expect(error.reason).toBe("malformed email claim");
+      expect(error.message).toBe("unauthorized");
+    });
+
+    it("keeps a non-ASCII letter as written (only A-Z is folded)", async () => {
+      const verify = await verifier();
+      const token = await sign({ claims: { email: "J\u00D6RG@Example.com" } });
+      await expect(verify(`Bearer ${token}`)).resolves.toBe("j\u00D6rg@example.com");
+    });
+
     // Thunks: the key pairs only exist once beforeAll has run.
     it.each<[string, () => SignOptions]>([
       ["expired", () => ({ exp: nowSec() - 120 })],

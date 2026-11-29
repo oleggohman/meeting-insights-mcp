@@ -294,6 +294,19 @@ describe("buildRequestDeps admin callers", () => {
     expect(isScopedApi(deps.api)).toBe(true);
   });
 
+  // Folding these would turn another claim value into the admin (or into another user's scope).
+  it.each([
+    ["Kelvin sign", "admi\u212A@example.com", "admik@example.com"],
+    ["trailing zero width no-break space", "admin@example.com\uFEFF", GATEWAY_ADMIN],
+    ["leading no-break space", "\u00A0admin@example.com", GATEWAY_ADMIN],
+    ["trailing line separator", "admin@example.com\u2028", GATEWAY_ADMIN],
+    ["trailing newline", "admin@example.com\n", GATEWAY_ADMIN],
+    ["leading tab", "\tadmin@example.com", GATEWAY_ADMIN],
+    ["decomposed (NFD) letter", "a\u0308dmin@example.com", "\u00E4dmin@example.com"],
+  ])("a caller with a %s is refused, neither admin nor scoped", (_label, caller, admin) => {
+    expect(() => build(caller, adminConfig(admin))).toThrow();
+  });
+
   it("nobody is admin when the admin list is empty", () => {
     const { deps } = build(GATEWAY_ADMIN, plainConfig);
     expect(deps.access).toEqual({ mode: "gateway", caller: GATEWAY_ADMIN });
@@ -352,6 +365,36 @@ describe("authentication", () => {
       if (options.token) expect(text).not.toContain(options.token);
     }
     expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("email claim near misses on the wire", () => {
+  it.each([
+    ["Kelvin sign", "admi\u212A@example.com", "admik@example.com"],
+    ["trailing zero width no-break space", "admin@example.com\uFEFF", GATEWAY_ADMIN],
+    ["leading no-break space", "\u00A0admin@example.com", GATEWAY_ADMIN],
+    ["trailing line separator", "admin@example.com\u2028", GATEWAY_ADMIN],
+    ["trailing newline", "admin@example.com\n", GATEWAY_ADMIN],
+    ["leading tab", "\tadmin@example.com", GATEWAY_ADMIN],
+  ])("a %s → 401, even for discovery; no API call", async (_label, email, admin) => {
+    const { base, fake } = await start(fakeApi(), adminConfig(admin));
+    const token = await sign(email);
+    for (const body of [callTool("list_recordings"), rpc("tools/list"), INITIALIZE()]) {
+      const response = await post(base, { token, body });
+      expect(response.status).toBe(401);
+      await response.body?.cancel();
+    }
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("surrounding spaces and ASCII case still match the admin", async () => {
+    const { base } = await start(fakeApi(), adminConfig());
+    const response = await post(base, {
+      token: await sign(" Admin@Example.COM "),
+      body: rpc("tools/list"),
+    });
+    const tools = ((await response.json()) as { result: { tools: unknown[] } }).result.tools;
+    expect(tools).toHaveLength(13);
   });
 });
 

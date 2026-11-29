@@ -2,6 +2,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { canonicalEmail } from "../config.js";
 
 /** Allowed clock skew for `exp` and `nbf`, in seconds. */
 export const CLOCK_TOLERANCE_SECONDS = 60;
@@ -10,7 +11,8 @@ export const CLOCK_TOLERANCE_SECONDS = 60;
  * Any caller-authentication failure. The message is generic on purpose (it goes to the client);
  * `reason` is a short, token-free hint for debug logs. `signedWithoutEmail` is true only when the
  * token passed every check (signature, alg, iss, aud, exp/nbf, kid) and merely lacks an email:
- * such a caller is authentic but has no identity to scope data to.
+ * such a caller is authentic but has no identity to scope data to. A malformed email is a plain
+ * rejection.
  */
 export class AuthError extends Error {
   override readonly name = "AuthError";
@@ -30,7 +32,7 @@ export interface CallerVerifierOptions {
   readonly audience: string;
 }
 
-/** Verifies an `Authorization` header value and resolves to the caller (lower-cased email). */
+/** Verifies an `Authorization` header value and resolves to the caller (canonical email). */
 export type CallerVerifier = (authorization: string | string[] | undefined) => Promise<string>;
 
 const BEARER_RE = /^Bearer +(\S+)$/i;
@@ -73,8 +75,12 @@ export function createCallerVerifier(options: CallerVerifierOptions): CallerVeri
       throw new AuthError(typeof code === "string" ? code : "verification failed");
     }
 
-    const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-    if (!email) throw new AuthError("no email claim", { signedWithoutEmail: true });
+    const raw = typeof payload.email === "string" ? payload.email.replace(/^ +| +$/g, "") : "";
+    if (!raw) throw new AuthError("no email claim", { signedWithoutEmail: true });
+    // Validated, not repaired: a claim that only looks like an address (other whitespace, an
+    // invisible character, a compatibility or decomposed letter) is refused, never folded.
+    const email = canonicalEmail(raw);
+    if (!email) throw new AuthError("malformed email claim");
     return email;
   };
 }

@@ -1,6 +1,12 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_HOST, loadConfig, type Config, type GatewaySettings } from "../src/config.js";
+import {
+  canonicalEmail,
+  DEFAULT_HOST,
+  loadConfig,
+  type Config,
+  type GatewaySettings,
+} from "../src/config.js";
 
 const SECRET = "s3cr3t-placeholder-value";
 
@@ -432,10 +438,72 @@ describe("loadConfig MeetingInsights_GATEWAY_ADMIN_EMAILS", () => {
     expect(errs.join("\n")).not.toContain(entry);
   });
 
+  // An entry that only looks like another address must never be folded onto it.
+  it.each([
+    ["Kelvin sign", "mi\u212Ae@example.com"],
+    ["zero width no-break space", "mike@example.com\uFEFF,ok@example.com"],
+    ["no-break space", "ok@example.com,\u00A0mike@example.com"],
+    ["line separator", "mike@example.com\u2028,ok@example.com"],
+    ["tab inside the list", "ok@example.com,\tmike@example.com"],
+    ["decomposed (NFD) letter", "jo\u0308rg@example.com"],
+    ["fullwidth letter", "\uFF4Dike@example.com"],
+  ])("rejects an entry with a %s", (_label, value) => {
+    const errs = errors({ ...gatewayEnv, [ADMINS]: value });
+    expect(errs).toEqual([`${ADMINS} must be a comma-separated list of email addresses`]);
+  });
+
+  it("folds only ASCII letters and keeps other letters as written", () => {
+    const settings = gateway({ ...gatewayEnv, [ADMINS]: "J\u00D6RG@Example.com" });
+    expect(settings.adminEmails).toEqual(["j\u00D6rg@example.com"]);
+  });
+
   it("is ignored in local mode, even when invalid", () => {
     const result = loadConfig({ ...baseEnv, [ADMINS]: "not-an-email" });
     expect(result).toMatchObject({ ok: true, mode: "local" });
     if (!result.ok) throw new Error("expected ok");
     expect(result.config).not.toHaveProperty("gateway");
+  });
+});
+
+describe("canonicalEmail", () => {
+  it.each([
+    ["alice@example.com", "alice@example.com"],
+    ["Alice.Example@Example.COM", "alice.example@example.com"],
+    ["  Admin@Example.COM ", "admin@example.com"],
+    ["j\u00F6rg@example.com", "j\u00F6rg@example.com"],
+    // Only A-Z is folded: other letters are compared exactly as written.
+    ["J\u00D6RG@example.com", "j\u00D6rg@example.com"],
+  ])("%j → %j", (raw, expected) => {
+    expect(canonicalEmail(raw)).toBe(expected);
+    expect(canonicalEmail(expected)).toBe(expected);
+  });
+
+  it.each([
+    ["empty", ""],
+    ["spaces only", "   "],
+    ["no @", "alice"],
+    ["two @", "a@b@example.com"],
+    ["inner space", "al ice@example.com"],
+    ["Kelvin sign", "mi\u212Ae@example.com"],
+    ["trailing zero width no-break space", "mike@example.com\uFEFF"],
+    ["leading no-break space", "\u00A0mike@example.com"],
+    ["trailing ideographic space", "mike@example.com\u3000"],
+    ["trailing line separator", "mike@example.com\u2028"],
+    ["trailing newline", "mike@example.com\n"],
+    ["leading tab", "\tmike@example.com"],
+    ["zero width space", "mi\u200Bke@example.com"],
+    ["NUL", "mike\u0000@example.com"],
+    ["decomposed (NFD) letter", "jo\u0308rg@example.com"],
+    ["fullwidth letter", "\uFF4Dike@example.com"],
+    // "T" + combining diaeresis is NFKC-stable, but its ASCII-folded form is not.
+    ["letter that composes only after folding", "T\u0308om@example.com"],
+  ])("rejects %s", (_label, raw) => {
+    expect(canonicalEmail(raw)).toBeUndefined();
+  });
+
+  it("never maps a non-ASCII look-alike onto an ASCII address", () => {
+    for (const raw of ["mi\u212Ae@example.com", "m\u0130ke@example.com", "mik\u0435@example.com"]) {
+      expect(canonicalEmail(raw)).not.toBe("mike@example.com");
+    }
   });
 });

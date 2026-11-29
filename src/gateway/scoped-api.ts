@@ -3,6 +3,7 @@
 // section of docs/plans/20261129-gateway-per-user.md.
 import { MeetingInsightsError } from "../api/errors.js";
 import { markRowsFiltered } from "../api/paginate.js";
+import { canonicalEmail } from "../config.js";
 import type { RecordingFilters } from "../api/recordings.js";
 import type { Recording, RecordingsPage } from "../api/types.js";
 import type { Logger } from "../logger.js";
@@ -42,15 +43,14 @@ export interface ScopedApiOptions {
   readonly logger?: Pick<Logger, "warn">;
 }
 
-const normalize = (email: string) => email.trim().toLowerCase();
-
+/** Canonical email of an owner or participant; undefined (matches nobody) when malformed. */
 function emailOf(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const email = (value as { email?: unknown }).email;
-  return typeof email === "string" ? normalize(email) : undefined;
+  return typeof email === "string" ? canonicalEmail(email) : undefined;
 }
 
-/** Owner or participant, case-insensitive. A recording with neither field is not visible. */
+/** Owner or participant, by canonical email. A recording with neither field is not visible. */
 function isVisibleTo(recording: Recording, caller: string): boolean {
   if (emailOf(recording.meetingOwner) === caller) return true;
   const participants = recording.participants;
@@ -109,12 +109,12 @@ export function createScopedApi(
   callerEmail: string,
   options: ScopedApiOptions,
 ): MeetingInsightsApi {
-  const caller = normalize(callerEmail);
-  if (!caller) throw new Error("createScopedApi: caller email is required");
+  const caller = canonicalEmail(callerEmail);
+  if (!caller) throw new Error("createScopedApi: a well-formed caller email is required");
   const { cache, logger } = options;
 
   const requireCaller = (upn: string) => {
-    if (normalize(upn) !== caller) throw NOT_PERMITTED;
+    if (canonicalEmail(upn) !== caller) throw NOT_PERMITTED;
   };
 
   // Defence in depth: the user endpoints should only return the caller's recordings, but any row

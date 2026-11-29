@@ -195,6 +195,15 @@ describe("brand", () => {
     expect(Object.isFrozen(scoped)).toBe(true);
   });
 
+  it.each(["mi\u212Ae@example.com", "alice@example.com\uFEFF", "\talice@example.com", "alice"])(
+    "refuses a malformed caller %j",
+    (caller) => {
+      const { api } = fakeApi(STORE);
+      const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 10 });
+      expect(() => createScopedApi(api, caller, { cache })).toThrow();
+    },
+  );
+
   it("refuses an empty caller", () => {
     const { api } = fakeApi(STORE);
     const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 10 });
@@ -345,6 +354,28 @@ describe("lists", () => {
       expect(result.recordings?.map((r) => r.id)).toEqual(["rec-owned", "rec-attended"]);
     },
   );
+
+  it.each(["alic\u212A@example.com", "alice@example.com\uFEFF", "\u00A0alice@example.com"])(
+    "listUserRecordings with a look-alike upn %j is refused",
+    async (upn) => {
+      // The caller is alick@/alice@: none of these may fold onto it.
+      for (const caller of ["alick@example.com", CALLER]) {
+        const { scoped, calls } = setup(STORE, undefined, caller);
+        expect(await rejection(scoped.listUserRecordings(upn, FILTERS))).toBe(NOT_PERMITTED);
+        expect(calls).toEqual([]);
+      }
+    },
+  );
+
+  it("does not show a recording whose participant email only looks like the caller", async () => {
+    const lookalike = recording("rec-lookalike", OTHER, [
+      "alic\u212A@example.com",
+      "alick@example.com\uFEFF",
+    ]);
+    const { scoped } = setup([lookalike], undefined, "alick@example.com");
+    expect((await scoped.listRecordings()).recordings).toEqual([]);
+    expect(await rejection(scoped.getRecording("rec-lookalike"))).toBe(NOT_FOUND);
+  });
 
   it("listUserRecordingsWithInsights with upn = caller is allowed", async () => {
     const { scoped, calls } = setup();

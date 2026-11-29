@@ -31,7 +31,7 @@ export interface GatewaySettings {
   /** Non-enumerable, like the client secret. */
   readonly secret: string;
   /**
-   * Lower-cased caller emails that see all data, like local mode (MeetingInsights_GATEWAY_ADMIN_EMAILS).
+   * Canonical caller emails that see all data, like local mode (MeetingInsights_GATEWAY_ADMIN_EMAILS).
    * Empty by default: nobody is admin.
    */
   readonly adminEmails: readonly string[];
@@ -83,19 +83,35 @@ export function normalizeHost(raw: string): string | undefined {
   return FQDN_RE.test(host) ? host : undefined;
 }
 
-// Exactly one "@" with a non-empty local part and domain, no whitespace.
-const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+// Exactly one "@" with a non-empty local part and domain; no whitespace and no control, format,
+// unassigned or private-use character (Unicode category C, e.g. U+FEFF or U+200B).
+const EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+$/u;
 
 /**
- * Parses a comma-separated email list: trimmed, lower-cased, empty entries and duplicates
- * dropped. Undefined when an entry does not look like an email.
+ * The one canonical form of an email used for every identity comparison (the caller's `email`
+ * claim, the admin list, `upn` arguments, recording owners and participants). Nothing is folded
+ * onto another address: only surrounding ASCII spaces are removed and only A-Z is lower-cased.
+ * Undefined, never a "repaired" value, when the input has any other whitespace, a control or
+ * format character, or is not NFKC-normalized (the Kelvin sign, fullwidth or decomposed letters)
+ * before or after folding. Other letters are compared exactly as written. Idempotent.
+ */
+export function canonicalEmail(raw: string): string | undefined {
+  const email = raw.replace(/^ +| +$/g, "");
+  if (!EMAIL_RE.test(email) || email.normalize("NFKC") !== email) return undefined;
+  const folded = email.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return folded.normalize("NFKC") === folded ? folded : undefined;
+}
+
+/**
+ * Parses a comma-separated email list into canonical emails (see `canonicalEmail`), with empty
+ * entries and duplicates dropped. Undefined when an entry is not a well-formed email.
  */
 function parseEmailList(raw: string | undefined): string[] | undefined {
   const emails: string[] = [];
   for (const part of (raw ?? "").split(",")) {
-    const email = part.trim().toLowerCase();
-    if (!email) continue;
-    if (!EMAIL_RE.test(email)) return undefined;
+    if (part.replace(/ /g, "") === "") continue;
+    const email = canonicalEmail(part);
+    if (!email) return undefined;
     if (!emails.includes(email)) emails.push(email);
   }
   return emails;

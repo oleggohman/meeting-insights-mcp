@@ -2341,8 +2341,8 @@ var require_resolve = __commonJS({
       }
       return count;
     }
-    function getFullPath(resolver, id = "", normalize2) {
-      if (normalize2 !== false)
+    function getFullPath(resolver, id = "", normalize) {
+      if (normalize !== false)
         id = normalizeId(id);
       const p = resolver.parse(id);
       return _getFullPath(resolver, p);
@@ -3971,7 +3971,7 @@ var require_fast_uri = __commonJS({
       }
       return stringScheme;
     }
-    function normalize2(uri, options) {
+    function normalize(uri, options) {
       if (typeof uri === "string") {
         uri = /** @type {T} */
         normalizeString(uri, options);
@@ -4371,7 +4371,7 @@ var require_fast_uri = __commonJS({
     }
     var fastUri = {
       SCHEMES,
-      normalize: normalize2,
+      normalize,
       resolve,
       resolveComponent,
       equal,
@@ -29170,13 +29170,19 @@ function normalizeHost(raw) {
   if (host.endsWith("/")) host = host.slice(0, -1);
   return FQDN_RE.test(host) ? host : void 0;
 }
-var EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+var EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+$/u;
+function canonicalEmail(raw) {
+  const email3 = raw.replace(/^ +| +$/g, "");
+  if (!EMAIL_RE.test(email3) || email3.normalize("NFKC") !== email3) return void 0;
+  const folded = email3.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return folded.normalize("NFKC") === folded ? folded : void 0;
+}
 function parseEmailList(raw) {
   const emails = [];
   for (const part of (raw ?? "").split(",")) {
-    const email3 = part.trim().toLowerCase();
-    if (!email3) continue;
-    if (!EMAIL_RE.test(email3)) return void 0;
+    if (part.replace(/ /g, "") === "") continue;
+    const email3 = canonicalEmail(part);
+    if (!email3) return void 0;
     if (!emails.includes(email3)) emails.push(email3);
   }
   return emails;
@@ -30102,8 +30108,10 @@ function createCallerVerifier(options) {
       const code = error62.code;
       throw new AuthError(typeof code === "string" ? code : "verification failed");
     }
-    const email3 = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-    if (!email3) throw new AuthError("no email claim", { signedWithoutEmail: true });
+    const raw = typeof payload.email === "string" ? payload.email.replace(/^ +| +$/g, "") : "";
+    if (!raw) throw new AuthError("no email claim", { signedWithoutEmail: true });
+    const email3 = canonicalEmail(raw);
+    if (!email3) throw new AuthError("malformed email claim");
     return email3;
   };
 }
@@ -40646,11 +40654,10 @@ function isScopedApi(api) {
   if (typeof api !== "object" || api === null) return false;
   return Object.getOwnPropertyDescriptor(api, SCOPED_API)?.value === true;
 }
-var normalize = (email3) => email3.trim().toLowerCase();
 function emailOf(value) {
   if (typeof value !== "object" || value === null) return void 0;
   const email3 = value.email;
-  return typeof email3 === "string" ? normalize(email3) : void 0;
+  return typeof email3 === "string" ? canonicalEmail(email3) : void 0;
 }
 function isVisibleTo(recording, caller) {
   if (emailOf(recording.meetingOwner) === caller) return true;
@@ -40693,11 +40700,11 @@ async function hide404(call2) {
   }
 }
 function createScopedApi(api, callerEmail, options) {
-  const caller = normalize(callerEmail);
-  if (!caller) throw new Error("createScopedApi: caller email is required");
+  const caller = canonicalEmail(callerEmail);
+  if (!caller) throw new Error("createScopedApi: a well-formed caller email is required");
   const { cache: cache2, logger } = options;
   const requireCaller = (upn) => {
-    if (normalize(upn) !== caller) throw NOT_PERMITTED;
+    if (canonicalEmail(upn) !== caller) throw NOT_PERMITTED;
   };
   const filterPage = (page) => {
     if (!Array.isArray(page.recordings)) return page;
@@ -41817,7 +41824,7 @@ var DISCOVERY_METHODS = /* @__PURE__ */ new Set([
 var DISCOVERY_CALLER = "anonymous-discovery";
 function buildRequestDeps(options) {
   const { config: config4, base, caller, cache: cache2, logger } = options;
-  const normalized = caller.trim().toLowerCase();
+  const normalized = canonicalEmail(caller);
   if (normalized && config4.config.gateway.adminEmails.includes(normalized)) {
     logger.info("gateway: admin caller");
     logger.debug("gateway: admin caller", { caller: normalized });

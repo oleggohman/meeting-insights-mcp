@@ -15,17 +15,14 @@ import {
 } from "../api/paginate.js";
 import type { ToolContext, ToolRunner } from "../server.js";
 import { SCOPES } from "./connection.js";
-import {
-  ALL_PAGES_PAGE_SIZE,
-  DEFAULT_MAX_ITEMS,
-  MAX_MAX_ITEMS,
-  definedOnly,
-} from "./recordings.js";
+import { DEFAULT_MAX_ITEMS, MAX_MAX_ITEMS, definedOnly } from "./recordings.js";
 import { READ_ONLY_ANNOTATIONS, strictInput, toolResult } from "./result.js";
 
 /** Default window of get_api_activity_logs when `from` is omitted. */
 export const API_LOGS_DEFAULT_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Page size of an allPages walk over the log endpoints (their pageSize maximum). */
+const LOGS_ALL_PAGES_PAGE_SIZE = 100;
 
 const LOG_TYPES = [
   "Info",
@@ -179,7 +176,7 @@ async function listLogs<F extends { page?: number }, P, T>(options: WalkOptions<
   const { page: startPage = options.firstPage, ...base } = filters;
   const collected = await collectPages({
     fetchPage: (page) =>
-      options.fetch({ ...base, pageSize: ALL_PAGES_PAGE_SIZE, page } as unknown as F),
+      options.fetch({ ...base, pageSize: LOGS_ALL_PAGES_PAGE_SIZE, page } as unknown as F),
     startPage,
     firstPage: options.firstPage,
     maxItems: maxItems ?? DEFAULT_MAX_ITEMS,

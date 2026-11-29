@@ -211,9 +211,9 @@ The prompts make no API calls themselves. They tell the model which tools to cal
 
 ### Paging: `allPages`, `maxItems`, `truncated`
 
-List and log tools return one API page by default, exactly as the API sends it. With `allPages: true` the tool walks pages of 100 items from `page` and returns `{<items>, count, startPage, pagesFetched, truncated}`, where `<items>` is `recordings` or `data`. It stops at `maxItems` (default 100, max 1000). `truncated: true` means more items may exist: narrow the period or raise `maxItems`.
+List and log tools return one API page by default, exactly as the API sends it. With `allPages: true` the tool walks pages from `page` (50 items per page for recordings, 100 for logs) and returns `{<items>, count, startPage, pagesFetched, truncated}`, where `<items>` is `recordings` or `data`. It stops at `maxItems` (default 100, max 1000). `truncated: true` means more items may exist: narrow the period or raise `maxItems`.
 
-Recordings lists are 0-based and use `limit`. The three log tools are 1-based and use `pageSize` (1 to 100).
+Recordings lists are 0-based and use `limit` (1 to 50). The three log tools are 1-based and use `pageSize` (1 to 100).
 
 ### Readiness
 
@@ -228,6 +228,7 @@ Meeting Insights processes meetings asynchronously. A meeting that ended a few m
 The server follows the live API where it differs from the published OpenAPI spec:
 
 - **`GET /auditLogs`** pages are 1-based (`page=0` is rejected) and the page size parameter is `pageSize`. The spec's `limit` is ignored by the API. The response has a top-level `data` array with `page`, `pageSize`, `nextPage`, `previousPage`, `pagesCount` and `totalCount`, like the activity logs, not the documented `{pageRecord, userActivityLogs}`. The spec shape is still accepted as a fallback.
+- **Recordings lists** (`GET /recordings`, `/recordings/insights`, `/recordings/user/{upn}`, `/recordings/insights/user/{upn}`) accept `limit` only up to 50; `limit=51` or more is rejected with `400 INVALID_REQUEST`, although the spec states no maximum. The four list tools reject a larger `limit` and `allPages` requests 50 per page.
 - **`GET /apiActivityLogs`** rejects requests without `from`, although the spec marks it optional. `get_api_activity_logs` defaults `from` to 7 days before `to` (or before now, when `to` is omitted).
 
 ## Troubleshooting

@@ -1,6 +1,6 @@
 {
   "name": "meeting-insights-mcp",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "MCP server for the AudioCodes Meeting Insights Integration REST API",
   "type": "module",
   "private": true,

@@ -37915,7 +37915,8 @@ async function collectPages(options) {
 }
 
 // src/tools/recordings.ts
-var ALL_PAGES_PAGE_SIZE = 100;
+var MAX_LIMIT = 50;
+var ALL_PAGES_PAGE_SIZE = MAX_LIMIT;
 var DEFAULT_MAX_ITEMS = 100;
 var MAX_MAX_ITEMS = 1e3;
 var isoDate2 = (what) => external_exports.iso.datetime({ offset: true }).optional().describe(`${what} (ISO 8601 date-time with Z or an offset, e.g. 2026-06-01T00:00:00Z)`);
@@ -37931,11 +37932,15 @@ var FILTER_SHAPE = {
   meetingStatus: external_exports.enum(["ready", "edit"]).optional().describe("Meeting status: ready or edit"),
   systemMeetingId: external_exports.string().min(1).optional().describe("System meeting id"),
   withContent: external_exports.boolean().optional().describe("Include `content` (audio/video/transcription info, e.g. vttFiles.status)"),
-  limit: external_exports.number().int().min(1).optional().describe("Page size (>= 1, API default 10); ignored with allPages (100 per page)"),
+  limit: external_exports.number().int().min(1).max(MAX_LIMIT).optional().describe(
+    `Page size (1 to ${MAX_LIMIT}, API default 10; max ${MAX_LIMIT} is the live API limit, the published spec states none); ignored with allPages (${ALL_PAGES_PAGE_SIZE} per page)`
+  ),
   page: external_exports.number().int().min(0).optional().describe("Page number, 0-based; with allPages it is the start page"),
   sortBy: external_exports.enum(["startTime", "creatorName", "subject"]).optional().describe("Sort field"),
   sortDirection: external_exports.union([external_exports.literal(1), external_exports.literal(-1)]).optional().describe("1 = ascending, -1 = descending"),
-  allPages: external_exports.boolean().optional().describe("Fetch consecutive pages (100 per page) until the last page or maxItems"),
+  allPages: external_exports.boolean().optional().describe(
+    `Fetch consecutive pages (${ALL_PAGES_PAGE_SIZE} per page) until the last page or maxItems`
+  ),
   maxItems: external_exports.number().int().min(1).max(MAX_MAX_ITEMS).optional().describe(
     `With allPages: most recordings returned (default ${DEFAULT_MAX_ITEMS}, max ${MAX_MAX_ITEMS})`
   )
@@ -37966,7 +37971,7 @@ async function listRecordings(ctx, call2, args) {
     truncated: collected.truncated
   });
 }
-var COMMON_RULES = `Recordings pages are 0-based (\`page\`, \`limit\` >= 1, API default 10). Dates are ISO 8601 with Z or an offset. Without \`from\`/\`to\` the API returns the last 7 days (\`from\` defaults to 7 days before \`to\`, \`to\` to now): pass \`from\` for anything older. With allPages: true the tool walks pages of 100 from \`page\` (default 0) and returns {recordings, count, startPage, pagesFetched, truncated}, stopping at maxItems (default ${DEFAULT_MAX_ITEMS}, max ${MAX_MAX_ITEMS}); truncated: true means more may exist. Without allPages it returns the API page as-is ({pageRecord, recordings}). Use withContent: true to see content.transcriptionInfo[].vttFiles.status (a transcript is available when it is "Ready").`;
+var COMMON_RULES = `Recordings pages are 0-based (\`page\`, \`limit\` 1 to ${MAX_LIMIT}, API default 10; the API rejects a larger limit). Dates are ISO 8601 with Z or an offset. Without \`from\`/\`to\` the API returns the last 7 days (\`from\` defaults to 7 days before \`to\`, \`to\` to now): pass \`from\` for anything older. With allPages: true the tool walks pages of ${ALL_PAGES_PAGE_SIZE} from \`page\` (default 0) and returns {recordings, count, startPage, pagesFetched, truncated}, stopping at maxItems (default ${DEFAULT_MAX_ITEMS}, max ${MAX_MAX_ITEMS}); truncated: true means more may exist. Without allPages it returns the API page as-is ({pageRecord, recordings}). Use withContent: true to see content.transcriptionInfo[].vttFiles.status (a transcript is available when it is "Ready").`;
 var INSIGHTS_RULE = "On this list, from/to filter on transcript/insight creation time, not meeting start. ";
 function description(spec) {
   const insights = spec.scopes.includes(SCOPES.insights) ? INSIGHTS_RULE : "";
@@ -38036,6 +38041,7 @@ function registerRecordingListTools(server, run) {
 // src/tools/logs.ts
 var API_LOGS_DEFAULT_DAYS = 7;
 var DAY_MS2 = 24 * 60 * 60 * 1e3;
+var LOGS_ALL_PAGES_PAGE_SIZE = 100;
 var LOG_TYPES = [
   "Info",
   "Alarm",
@@ -38121,7 +38127,7 @@ async function listLogs(options) {
   if (!allPages) return toolResult(await options.fetch(filters));
   const { page: startPage = options.firstPage, ...base } = filters;
   const collected = await collectPages({
-    fetchPage: (page) => options.fetch({ ...base, pageSize: ALL_PAGES_PAGE_SIZE, page }),
+    fetchPage: (page) => options.fetch({ ...base, pageSize: LOGS_ALL_PAGES_PAGE_SIZE, page }),
     startPage,
     firstPage: options.firstPage,
     maxItems: maxItems ?? DEFAULT_MAX_ITEMS,
@@ -38358,7 +38364,7 @@ function registerRecordingDetailTools(server, run) {
 }
 
 // src/version.ts
-var VERSION = true ? "0.2.2" : pkg.version;
+var VERSION = true ? "0.2.3" : pkg.version;
 
 // src/server.ts
 var SERVER_NAME = "meeting-insights-mcp";

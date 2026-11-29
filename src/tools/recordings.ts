@@ -9,8 +9,10 @@ import type { ToolContext, ToolRunner } from "../server.js";
 import { SCOPES } from "./connection.js";
 import { READ_ONLY_ANNOTATIONS, strictInput, toolResult } from "./result.js";
 
+/** Largest `limit` the live API accepts (51+ is a 400 INVALID_REQUEST; the spec sets no maximum). */
+export const MAX_LIMIT = 50;
 /** Page size used on every request of an allPages walk. */
-export const ALL_PAGES_PAGE_SIZE = 100;
+export const ALL_PAGES_PAGE_SIZE = MAX_LIMIT;
 export const DEFAULT_MAX_ITEMS = 100;
 export const MAX_MAX_ITEMS = 1000;
 
@@ -42,8 +44,12 @@ const FILTER_SHAPE = {
     .number()
     .int()
     .min(1)
+    .max(MAX_LIMIT)
     .optional()
-    .describe("Page size (>= 1, API default 10); ignored with allPages (100 per page)"),
+    .describe(
+      `Page size (1 to ${MAX_LIMIT}, API default 10; max ${MAX_LIMIT} is the live API limit, ` +
+        `the published spec states none); ignored with allPages (${ALL_PAGES_PAGE_SIZE} per page)`,
+    ),
   page: z
     .number()
     .int()
@@ -58,7 +64,9 @@ const FILTER_SHAPE = {
   allPages: z
     .boolean()
     .optional()
-    .describe("Fetch consecutive pages (100 per page) until the last page or maxItems"),
+    .describe(
+      `Fetch consecutive pages (${ALL_PAGES_PAGE_SIZE} per page) until the last page or maxItems`,
+    ),
   maxItems: z
     .number()
     .int()
@@ -108,11 +116,12 @@ async function listRecordings(ctx: ToolContext, call: ListCall, args: ListArgs) 
 }
 
 const COMMON_RULES =
-  "Recordings pages are 0-based (`page`, `limit` >= 1, API default 10). " +
+  `Recordings pages are 0-based (\`page\`, \`limit\` 1 to ${MAX_LIMIT}, API default 10; ` +
+  `the API rejects a larger limit). ` +
   "Dates are ISO 8601 with Z or an offset. " +
   "Without `from`/`to` the API returns the last 7 days (`from` defaults to 7 days before `to`, " +
   "`to` to now): pass `from` for anything older. " +
-  `With allPages: true the tool walks pages of 100 from \`page\` (default 0) and returns ` +
+  `With allPages: true the tool walks pages of ${ALL_PAGES_PAGE_SIZE} from \`page\` (default 0) and returns ` +
   `{recordings, count, startPage, pagesFetched, truncated}, stopping at maxItems ` +
   `(default ${DEFAULT_MAX_ITEMS}, max ${MAX_MAX_ITEMS}); truncated: true means more may exist. ` +
   "Without allPages it returns the API page as-is ({pageRecord, recordings}). " +

@@ -72,7 +72,7 @@ Verified with read-only live probes; the code follows the live API:
 
 - `GET /auditLogs`: 1-based `page` (`page=0` → 400), page size param `pageSize` (the spec's `limit` is ignored), top-level response `{data, page, pageSize, nextPage, previousPage, pagesCount, totalCount}`. `extractAuditLogs` still accepts the spec shape `{pageRecord, userActivityLogs}` as a fallback.
 - `GET /apiActivityLogs`: needs `from` in practice (400 without it). `get_api_activity_logs` defaults it to `to` (or now) minus 7 days.
-- Recordings lists match the spec: 0-based `page`, `limit`, `{pageRecord, recordings}`.
+- Recordings lists match the spec (0-based `page`, `limit`, `{pageRecord, recordings}`), except that `limit` is capped at 50: `limit=51` or more → 400 `INVALID_REQUEST`, while the spec states no maximum. The four list tools allow `limit` 1..50 and `allPages` pages by 50.
 - `GET /recordings/{id}/insights` returns the insight text inline (`contents` on `systemSummaries[]` and, per the spec, on the nested `systemMeetingPrep[].systemMeetingPrep[]` entries; `content` on action items, decisions, Q&A, issues and solutions and templates; `systemOutlines[].topics[]` have no content field). Only some entry types carry a `recapStatus` (summaries, Q&A, issues and solutions, meeting prep); action items, decisions and templates do not. Tool descriptions, prompts and the skill must say the same.
 
 If a new deviation is found, record it here, in `README.md` and in the tool description, and keep the spec shape as a fallback where it is cheap.

@@ -112,6 +112,11 @@ describe("recording list tools: listing", () => {
       const described = props as Record<string, { description?: string }>;
       expect(described.from!.description).toMatch(/API default: 7 days before `to`/);
       expect(described.to!.description).toMatch(/API default: now/);
+      // The live API rejects limit > 50 (the spec sets no maximum).
+      expect(described.limit!.description).toMatch(/max 50/);
+      expect(described.allPages!.description).toMatch(/50 per page/);
+      expect(description).toMatch(/pages of 50/);
+      expect(description).not.toMatch(/pages of 100/);
     }
   });
 });
@@ -157,6 +162,8 @@ describe.each(TOOLS)("$name", (spec) => {
   it.each([
     ["limit: 0", { limit: 0 }],
     ["limit: 1.5", { limit: 1.5 }],
+    ["limit: 51 (live API maximum is 50)", { limit: 51 }],
+    ["limit: 100", { limit: 100 }],
     ["page: -1", { page: -1 }],
     ["bad meetingStatus", { meetingStatus: "done" }],
     ["bad sortBy", { sortBy: "endTime" }],
@@ -173,22 +180,24 @@ describe.each(TOOLS)("$name", (spec) => {
     expect(api[spec.method]).not.toHaveBeenCalled();
   });
 
-  it("accepts a large limit (the spec sets no maximum)", async () => {
+  it("accepts limit 50, the live API maximum", async () => {
     const api = fakeApi();
-    const result = await call(api, spec.name, { ...baseArgs(spec.user), limit: 5000 });
+    const result = await call(api, spec.name, { ...baseArgs(spec.user), limit: 50 });
     expect(result.isError).toBeFalsy();
+    const filters = api[spec.method].mock.calls[0]!.at(-1);
+    expect(filters).toEqual({ limit: 50 });
   });
 
-  it("walks pages of 100 from page 0 with allPages and reports truncated", async () => {
+  it("walks pages of 50 from page 0 with allPages and reports truncated", async () => {
     const api = fakeApi();
     api[spec.method].mockImplementation(async (...args: unknown[]) => {
       const filters = args[args.length - 1] as { page: number };
-      return page(filters.page, 100, 5);
+      return page(filters.page, 50, 10);
     });
     const result = await call(api, spec.name, {
       ...baseArgs(spec.user),
       allPages: true,
-      maxItems: 250,
+      maxItems: 120,
       limit: 7,
       sortBy: "startTime",
     });
@@ -198,12 +207,12 @@ describe.each(TOOLS)("$name", (spec) => {
       pagesFetched: number;
       truncated: boolean;
     };
-    expect(body.recordings).toHaveLength(250);
+    expect(body.recordings).toHaveLength(120);
     expect(body.recordings[0]!.id).toBe("r0");
     expect(body.pagesFetched).toBe(3);
     expect(body.truncated).toBe(true);
     const calls = api[spec.method].mock.calls.map((c) => c[c.length - 1]);
-    expect(calls).toEqual([0, 1, 2].map((p) => ({ sortBy: "startTime", limit: 100, page: p })));
+    expect(calls).toEqual([0, 1, 2].map((p) => ({ sortBy: "startTime", limit: 50, page: p })));
     if (spec.user) {
       for (const c of api[spec.method].mock.calls) expect(c[0]).toBe("user.one@example.com");
     }

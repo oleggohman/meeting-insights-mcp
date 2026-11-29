@@ -1,6 +1,6 @@
 ---
 name: meeting-insights
-version: 0.2.2
+version: 0.2.3
 description: Use when the user asks about meetings recorded in AudioCodes Meeting Insights (Teams/Zoom recordings, "latest meetings", a meeting's summary, action items, decisions, Q&A or transcript, Meeting Insights audit or API logs), and before using, configuring or debugging any meeting-insights MCP tool (including "MeetingInsights_* is not set" errors).
 ---
 
@@ -53,7 +53,7 @@ Processing is asynchronous. A meeting that ended minutes ago usually has metadat
 
 - List tools return one API page by default. Pass `allPages: true` to walk all pages; `maxItems` caps the total (default 100, max 1000) and the result says `truncated: true` when it stopped early. When `truncated` is true, say so and offer to narrow the period or raise `maxItems` instead of presenting partial data as complete.
 - List rows are about 8k characters each (participants plus all insight metadata), so `limit: 15` already returns ~90k characters and may overflow the client's tool-result limit. Ask for 10 or fewer per page; when you need more, page with a narrower `from`/`to` instead of raising `limit`.
-- Recordings lists page from 0 with `limit`; the three log tools page from 1 with `pageSize` (1–100). Use `allPages` when you need the whole period, with a `maxItems` that fits the task; for "the latest few" one page with a small `limit` / `pageSize` is cheaper.
+- Recordings lists page from 0 with `limit`; the API rejects `limit` above 50 (`allPages` already pages by 50). The three log tools page from 1 with `pageSize` (1–100). Use `allPages` when you need the whole period, with a `maxItems` that fits the task; for "the latest few" one page with a small `limit` / `pageSize` is cheaper.
 - An argument a tool does not know (for example `limit` on a log tool) is rejected with a validation error; fix the name instead of retrying.
 - A 429 (rate limit) is retried automatically; if it still fails, narrow the time range.
 

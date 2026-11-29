@@ -40856,7 +40856,8 @@ var PROBES = {
 var GATEWAY_PROBES = {
   ...PROBES,
   metadata: "GET /recordings/user/{caller}?limit=1",
-  insights: "GET /recordings/insights/user/{caller}?limit=1"
+  insights: "GET /recordings/insights/user/{caller}?limit=1",
+  monitor: "none (the log endpoints are not called in gateway mode)"
 };
 var GATEWAY_MONITOR = "not available in gateway mode";
 function failure2(probe2, error62) {

@@ -372,10 +372,13 @@ describe("check_connection (gateway mode)", () => {
     expect(full.token.status).toBe("OK");
     expect(full.scopes["extapi/metadata/r"]!.status).toBe("OK");
     expect(full.scopes["extapi/insights/r"]!.status).toBe("OK");
-    expect(full.scopes["extapi/monitor/r"]).toMatchObject({
+    // No log endpoint is called, so none is advertised as the probe.
+    expect(full.scopes["extapi/monitor/r"]).toEqual({
       status: "UNTESTED",
+      probe: "none (the log endpoints are not called in gateway mode)",
       detail: "not available in gateway mode",
     });
+    expect(text).not.toContain("auditLogs");
     expect(full.scopes["extapi/vtt/r"]!.status).toBe("OK");
     // Probes name the per-user endpoints they really call.
     expect(full.scopes["extapi/metadata/r"]!.probe).toBe("GET /recordings/user/{caller}?limit=1");
@@ -434,6 +437,10 @@ describe("check_connection (gateway mode)", () => {
     expect(full.caller).toBe(GATEWAY_CALLER);
     expect(full.token.status).toBe("ERROR");
     for (const scope of Object.values(full.scopes)) expect(scope.status).toBe("UNTESTED");
+    expect(full.scopes["extapi/monitor/r"]!.probe).toBe(
+      "none (the log endpoints are not called in gateway mode)",
+    );
+    expect(JSON.stringify(full)).not.toContain("auditLogs");
     expect(api.listUserRecordings).not.toHaveBeenCalled();
   });
 });

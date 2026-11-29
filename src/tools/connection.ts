@@ -48,11 +48,15 @@ const PROBES = {
 
 type ProbeName = keyof typeof PROBES;
 
-/** Gateway mode: the lists go to the caller's endpoints (the scoped API rewrites them). */
+/**
+ * Gateway mode: the lists go to the caller's endpoints (the scoped API rewrites them) and no log
+ * endpoint is called.
+ */
 const GATEWAY_PROBES: Record<ProbeName, string> = {
   ...PROBES,
   metadata: "GET /recordings/user/{caller}?limit=1",
   insights: "GET /recordings/insights/user/{caller}?limit=1",
+  monitor: "none (the log endpoints are not called in gateway mode)",
 };
 
 const GATEWAY_MONITOR = "not available in gateway mode";

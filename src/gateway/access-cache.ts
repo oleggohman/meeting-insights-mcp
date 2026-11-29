@@ -20,6 +20,11 @@ export interface AccessCache {
   get(caller: string, recordingId: string): AccessEntry | undefined;
   /** Stores (or replaces) the entry and restarts its TTL. */
   set(caller: string, recordingId: string, entry: AccessEntry): void;
+  /**
+   * Replaces a live entry and keeps its expiry, so adding id sets never extends a decision.
+   * Returns false, and stores nothing, when there is no live entry.
+   */
+  update(caller: string, recordingId: string, entry: AccessEntry): boolean;
   /** Number of stored entries, including expired ones not yet pruned. */
   size(): number;
 }
@@ -57,6 +62,12 @@ export function createAccessCache(options: AccessCacheOptions): AccessCache {
         entries.delete(oldest);
       }
       entries.set(key, { entry, expiresAt: now() + ttlMs });
+    },
+    update(caller, recordingId, entry) {
+      const hit = entries.get(keyOf(caller, recordingId));
+      if (!hit || now() >= hit.expiresAt) return false;
+      hit.entry = entry;
+      return true;
     },
     size: () => entries.size,
   };

@@ -40670,7 +40670,7 @@ function createScopedApi(api, callerEmail, options) {
       insightIds: insightIdsOf(recording),
       templateIds: templateIdsOf(recording)
     };
-    cache2.set(caller, id, entry);
+    if (cache2.get(caller, id)?.allowed) cache2.update(caller, id, entry);
     return entry;
   };
   const boundIds = async (id) => {
@@ -41782,6 +41782,12 @@ function createAccessCache(options) {
         entries.delete(oldest);
       }
       entries.set(key, { entry, expiresAt: now() + ttlMs });
+    },
+    update(caller, recordingId, entry) {
+      const hit = entries.get(keyOf(caller, recordingId));
+      if (!hit || now() >= hit.expiresAt) return false;
+      hit.entry = entry;
+      return true;
     },
     size: () => entries.size
   };

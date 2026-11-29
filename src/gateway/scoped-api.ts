@@ -161,13 +161,15 @@ export function createScopedApi(
     return (await lookup(id)).entry;
   };
 
+  // Only `lookup` makes or renews a decision. The id sets are added to a live allow without
+  // moving its expiry, so repeated insights calls cannot keep a removed participant allowed.
   const storeIds = (id: string, recording: Recording): AccessEntry => {
     const entry: AccessEntry = {
       allowed: true,
       insightIds: insightIdsOf(recording),
       templateIds: templateIdsOf(recording),
     };
-    cache.set(caller, id, entry);
+    if (cache.get(caller, id)?.allowed) cache.update(caller, id, entry);
     return entry;
   };
 

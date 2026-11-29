@@ -551,6 +551,95 @@ describe("insight and template binding", () => {
     expect(methods()).toEqual(["getRecording", "getRecordingWithInsights", "getInsightContent"]);
   });
 
+  describe("revocation: the allow decision is never re-armed without an ownership lookup", () => {
+    /** A scoped API over one attended recording, with a controllable clock and store. */
+    function revocable() {
+      let t = 1_000_000;
+      let current = recording("rec-live", OTHER, [CALLER]);
+      const fake = fakeApi([]);
+      const serve = (id: string): Recording => {
+        if (id !== "rec-live") throw notFoundFromServer();
+        return current;
+      };
+      const calls: string[] = [];
+      fake.api.getRecording = async (id) => {
+        calls.push("getRecording");
+        return serve(id);
+      };
+      fake.api.getRecordingWithInsights = async (id) => {
+        calls.push("getRecordingWithInsights");
+        return withInsights(serve(id));
+      };
+      fake.api.getTranscript = async (id) => {
+        serve(id);
+        return "WEBVTT\n";
+      };
+      fake.api.getInsightContent = async (id, insightId) => {
+        serve(id);
+        return { content: `insight ${insightId}`, contentType: "text/plain" as const };
+      };
+      const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 500, now: () => t });
+      const scoped = createScopedApi(fake.api, CALLER, { cache });
+      return {
+        scoped,
+        calls,
+        advance: (ms: number) => void (t += ms),
+        removeCaller: () => void (current = recording("rec-live", OTHER, ["carol@example.com"])),
+      };
+    }
+
+    it("insights calls under the TTL apart do not keep a removed participant allowed", async () => {
+      const { scoped, calls, advance, removeCaller } = revocable();
+      await scoped.getRecordingWithInsights("rec-live");
+      removeCaller();
+      // 45 s after the decision: still inside its TTL, no new lookup.
+      advance(45_000);
+      await expect(scoped.getRecordingWithInsights("rec-live")).resolves.toBeDefined();
+      // 90 s after the decision: the insights call above must not have re-armed it.
+      advance(45_000);
+      calls.length = 0;
+      expect(await rejection(scoped.getRecordingWithInsights("rec-live"))).toBe(NOT_FOUND);
+      expect(calls).toEqual(["getRecording"]);
+      expect(await rejection(scoped.getTranscript("rec-live"))).toBe(NOT_FOUND);
+      expect(await rejection(scoped.getInsightContent("rec-live", "sum_rec-live"))).toBe(NOT_FOUND);
+    });
+
+    it("content calls do not re-arm the decision either", async () => {
+      const { scoped, calls, advance, removeCaller } = revocable();
+      await scoped.getTranscript("rec-live");
+      removeCaller();
+      advance(45_000);
+      // Fills the id sets (one insights fetch) inside the TTL.
+      await scoped.getInsightContent("rec-live", "sum_rec-live");
+      advance(45_000);
+      calls.length = 0;
+      expect(await rejection(scoped.getInsightContent("rec-live", "sum_rec-live"))).toBe(NOT_FOUND);
+      expect(calls).toEqual(["getRecording"]);
+    });
+
+    it("a still-legitimate caller is re-verified after the TTL, never falsely denied", async () => {
+      const { scoped, calls, advance } = revocable();
+      for (let i = 0; i < 6; i += 1) {
+        await expect(scoped.getRecordingWithInsights("rec-live")).resolves.toBeDefined();
+        advance(45_000);
+      }
+      // Decisions at 0, 90, 180 s: one ownership lookup per TTL window, not one per call.
+      expect(calls.filter((c) => c === "getRecording")).toHaveLength(3);
+      await expect(scoped.getInsightContent("rec-live", "sum_rec-live")).resolves.toBeDefined();
+    });
+
+    it("an insights response does not overwrite a deny recorded meanwhile", async () => {
+      const { scoped, removeCaller } = revocable();
+      await scoped.getTranscript("rec-live");
+      removeCaller();
+      const pending = scoped.getRecordingWithInsights("rec-live");
+      // getRecording always re-verifies: it records the deny while the insights fetch is open.
+      expect(await rejection(scoped.getRecording("rec-live"))).toBe(NOT_FOUND);
+      await pending;
+      expect(await rejection(scoped.getTranscript("rec-live"))).toBe(NOT_FOUND);
+    });
+  });
+
   it("uses the fixture's own ids (systemSummaries, systemTemplates)", async () => {
     const rec = BASE_INSIGHTS;
     const { scoped, api } = setup([recording(rec.id!, OTHER, [CALLER])]);

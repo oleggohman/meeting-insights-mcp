@@ -58,6 +58,30 @@ describe("createAccessCache", () => {
     expect(cache.get(ALICE, "rec-1")?.insightIds?.has("x")).toBe(true);
   });
 
+  it("update replaces the entry but keeps its original expiry", () => {
+    const c = clock();
+    const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 10, now: c.now });
+    cache.set(ALICE, "rec-1", ALLOW);
+    c.advance(30_000);
+    expect(cache.update(ALICE, "rec-1", { allowed: true, insightIds: new Set(["x"]) })).toBe(true);
+    c.advance(29_999);
+    expect(cache.get(ALICE, "rec-1")?.insightIds?.has("x")).toBe(true);
+    c.advance(1);
+    expect(cache.get(ALICE, "rec-1")).toBeUndefined();
+  });
+
+  it("update never creates an entry (unknown or expired)", () => {
+    const c = clock();
+    const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 10, now: c.now });
+    expect(cache.update(ALICE, "rec-1", ALLOW)).toBe(false);
+    expect(cache.get(ALICE, "rec-1")).toBeUndefined();
+    cache.set(ALICE, "rec-1", ALLOW);
+    c.advance(60_000);
+    expect(cache.update(ALICE, "rec-1", ALLOW)).toBe(false);
+    expect(cache.get(ALICE, "rec-1")).toBeUndefined();
+    expect(cache.size()).toBe(0);
+  });
+
   it("evicts the oldest entry when the size bound is reached", () => {
     const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 2 });
     cache.set(ALICE, "rec-1", ALLOW);

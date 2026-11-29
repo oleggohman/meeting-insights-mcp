@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_HOST, loadConfig, type Config } from "../src/config.js";
+import { DEFAULT_HOST, loadConfig, type Config, type GatewaySettings } from "../src/config.js";
 
 const SECRET = "s3cr3t-placeholder-value";
 
@@ -199,5 +199,202 @@ describe("loadConfig", () => {
   it("exposes only the env-derived fields and ignores unknown vars", () => {
     const config = ok({ ...baseEnv, MeetingInsights_UNKNOWN: "on" });
     expect(Object.keys(config)).toEqual(["clientId", "host", "iamHost", "timeoutMs", "logLevel"]);
+  });
+});
+
+const GATEWAY_SECRET = "gateway-secret-placeholder-0123456789abcdef";
+
+const gatewayEnv = {
+  ...baseEnv,
+  MeetingInsights_MODE: "gateway",
+  MeetingInsights_AUTH_JWKS_URL: "http://litellm.example.com:4000/.well-known/jwks.json",
+  MeetingInsights_AUTH_ISSUER: "https://issuer.example.com",
+  MeetingInsights_AUTH_AUDIENCE: "meeting-insights",
+  MeetingInsights_GATEWAY_SECRET: GATEWAY_SECRET,
+};
+
+function gateway(env: Record<string, string | undefined>): GatewaySettings {
+  const result = loadConfig(env);
+  if (!result.ok) throw new Error(`expected ok, got: ${result.errors.join("; ")}`);
+  if (result.mode !== "gateway") throw new Error(`expected gateway mode, got ${result.mode}`);
+  return result.config.gateway;
+}
+
+describe("loadConfig mode and gateway settings", () => {
+  it.each([undefined, "", "  ", "local", "LOCAL"])(
+    "defaults to local mode without gateway fields for MODE %j",
+    (value) => {
+      const result = loadConfig({ ...baseEnv, MeetingInsights_MODE: value });
+      expect(result).toMatchObject({ ok: true, mode: "local" });
+      if (!result.ok) throw new Error("expected ok");
+      expect(result.config).not.toHaveProperty("gateway");
+    },
+  );
+
+  it("ignores gateway vars in local mode, even invalid ones", () => {
+    const result = loadConfig({
+      ...baseEnv,
+      MeetingInsights_HTTP_PORT: "not-a-port",
+      MeetingInsights_GATEWAY_SECRET: "short",
+    });
+    expect(result).toMatchObject({ ok: true, mode: "local" });
+  });
+
+  it("loads all gateway settings", () => {
+    const result = loadConfig({
+      ...gatewayEnv,
+      MeetingInsights_HTTP_HOST: "127.0.0.1",
+      MeetingInsights_HTTP_PORT: "9090",
+    });
+    if (!result.ok || result.mode !== "gateway") throw new Error("expected gateway config");
+    // The API key settings are unchanged in gateway mode.
+    expect(result.config.clientSecret).toBe(SECRET);
+    expect(result.config.host).toBe("api.example.com");
+    expect(result.config.gateway).toMatchObject({
+      httpHost: "127.0.0.1",
+      httpPort: 9090,
+      jwksUrl: "http://litellm.example.com:4000/.well-known/jwks.json",
+      issuer: "https://issuer.example.com",
+      audience: "meeting-insights",
+    });
+    expect(result.config.gateway.secret).toBe(GATEWAY_SECRET);
+  });
+
+  it("accepts the mode case-insensitively", () => {
+    expect(loadConfig({ ...gatewayEnv, MeetingInsights_MODE: " Gateway " })).toMatchObject({
+      ok: true,
+      mode: "gateway",
+    });
+  });
+
+  it("defaults the HTTP host to 0.0.0.0 and the port to 8080", () => {
+    const settings = gateway(gatewayEnv);
+    expect(settings.httpHost).toBe("0.0.0.0");
+    expect(settings.httpPort).toBe(8080);
+  });
+
+  it.each([
+    "MeetingInsights_AUTH_JWKS_URL",
+    "MeetingInsights_AUTH_ISSUER",
+    "MeetingInsights_AUTH_AUDIENCE",
+    "MeetingInsights_GATEWAY_SECRET",
+  ])("requires %s in gateway mode", (name) => {
+    const errs = errors({ ...gatewayEnv, [name]: undefined });
+    expect(errs).toEqual([`${name} is not set`]);
+  });
+
+  it("names every missing gateway setting together with the missing API keys", () => {
+    const result = loadConfig({ MeetingInsights_MODE: "gateway" });
+    expect(result).toMatchObject({ ok: false, mode: "gateway" });
+    if (result.ok) throw new Error("expected errors");
+    const text = result.errors.join("\n");
+    for (const name of [
+      "MeetingInsights_CLIENT_ID",
+      "MeetingInsights_CLIENT_SECRET",
+      "MeetingInsights_AUTH_JWKS_URL",
+      "MeetingInsights_AUTH_ISSUER",
+      "MeetingInsights_AUTH_AUDIENCE",
+      "MeetingInsights_GATEWAY_SECRET",
+    ]) {
+      expect(text).toContain(name);
+    }
+    expect(result.errors).toHaveLength(6);
+  });
+
+  it("treats empty-string gateway vars as unset", () => {
+    expect(
+      gateway({ ...gatewayEnv, MeetingInsights_HTTP_HOST: "", MeetingInsights_HTTP_PORT: " " }),
+    ).toMatchObject({ httpHost: "0.0.0.0", httpPort: 8080 });
+    expect(errors({ ...gatewayEnv, MeetingInsights_AUTH_ISSUER: "  " })).toEqual([
+      "MeetingInsights_AUTH_ISSUER is not set",
+    ]);
+    expect(errors({ ...gatewayEnv, MeetingInsights_GATEWAY_SECRET: "" })).toEqual([
+      "MeetingInsights_GATEWAY_SECRET is not set",
+    ]);
+  });
+
+  it("rejects a gateway secret shorter than 32 characters without echoing it", () => {
+    const short = "x".repeat(31);
+    const errs = errors({ ...gatewayEnv, MeetingInsights_GATEWAY_SECRET: short });
+    expect(errs).toEqual(["MeetingInsights_GATEWAY_SECRET must be at least 32 characters"]);
+    expect(errs.join("\n")).not.toContain(short);
+    expect(gateway({ ...gatewayEnv, MeetingInsights_GATEWAY_SECRET: "y".repeat(32) }).secret).toBe(
+      "y".repeat(32),
+    );
+  });
+
+  it.each(["0", "65536", "-1", "80.5", "8080abc", "abc", "1e3"])(
+    "rejects invalid HTTP port %j",
+    (value) => {
+      expect(errors({ ...gatewayEnv, MeetingInsights_HTTP_PORT: value })).toEqual([
+        "MeetingInsights_HTTP_PORT must be an integer from 1 to 65535",
+      ]);
+    },
+  );
+
+  it.each(["1", "65535"])("accepts HTTP port %j", (value) => {
+    expect(gateway({ ...gatewayEnv, MeetingInsights_HTTP_PORT: value }).httpPort).toBe(
+      Number(value),
+    );
+  });
+
+  it.each(["https://litellm.example.com/.well-known/jwks.json", "http://litellm:4000/jwks"])(
+    "accepts JWKS URL %j",
+    (value) => {
+      expect(gateway({ ...gatewayEnv, MeetingInsights_AUTH_JWKS_URL: value }).jwksUrl).toBe(value);
+    },
+  );
+
+  it.each([
+    "litellm:4000/jwks",
+    "ftp://litellm.example.com/jwks",
+    "file:///etc/passwd",
+    "https://user:pw@litellm.example.com/jwks",
+    "not a url",
+  ])("rejects JWKS URL %j", (value) => {
+    expect(errors({ ...gatewayEnv, MeetingInsights_AUTH_JWKS_URL: value })).toEqual([
+      "MeetingInsights_AUTH_JWKS_URL must be an http:// or https:// URL without credentials",
+    ]);
+  });
+
+  it("rejects an unknown mode and marks it as invalid", () => {
+    const result = loadConfig({ ...gatewayEnv, MeetingInsights_MODE: "remote" });
+    expect(result).toMatchObject({
+      ok: false,
+      mode: "invalid",
+      errors: ["MeetingInsights_MODE must be one of: local, gateway"],
+    });
+  });
+
+  it("the failure branch carries the parsed mode", () => {
+    expect(loadConfig({})).toMatchObject({ ok: false, mode: "local" });
+    expect(loadConfig({ MeetingInsights_MODE: "local" })).toMatchObject({
+      ok: false,
+      mode: "local",
+    });
+    expect(loadConfig({ ...gatewayEnv, MeetingInsights_CLIENT_ID: undefined })).toMatchObject({
+      ok: false,
+      mode: "gateway",
+    });
+  });
+
+  it("keeps the gateway secret out of JSON.stringify, String() and inspect", () => {
+    const result = loadConfig(gatewayEnv);
+    if (!result.ok) throw new Error("expected ok");
+    expect(JSON.stringify(result)).not.toContain(GATEWAY_SECRET);
+    expect(String(result.config)).not.toContain(GATEWAY_SECRET);
+    expect(`${result.config.gateway}`).not.toContain(GATEWAY_SECRET);
+    expect(inspect(result, { depth: 10 })).not.toContain(GATEWAY_SECRET);
+    expect(inspect(result, { depth: 10 })).not.toContain(SECRET);
+    if (result.mode !== "gateway") throw new Error("expected gateway mode");
+    expect(Object.keys(result.config.gateway)).not.toContain("secret");
+    expect(JSON.parse(JSON.stringify(result.config.gateway))).toMatchObject({
+      audience: "meeting-insights",
+    });
+  });
+
+  it("freezes the gateway settings", () => {
+    const settings = gateway(gatewayEnv);
+    expect(Object.isFrozen(settings)).toBe(true);
   });
 });

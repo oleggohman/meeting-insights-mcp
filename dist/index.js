@@ -29042,11 +29042,16 @@ function networkError2(error62, timeoutMs) {
 
 // src/config.ts
 var LOG_LEVELS = ["debug", "info", "warn", "error"];
+var MODES = ["local", "gateway"];
 var DEFAULT_HOST = "emea.meetinginsights.com";
 var DEFAULT_IAM_HOST = "iam.audiocodesaas.com";
 var DEFAULT_TIMEOUT_MS = 3e4;
 var MAX_TIMEOUT_MS = 2147483647;
 var DEFAULT_LOG_LEVEL = "info";
+var DEFAULT_MODE = "local";
+var DEFAULT_HTTP_HOST = "0.0.0.0";
+var DEFAULT_HTTP_PORT = 8080;
+var MIN_GATEWAY_SECRET_LENGTH = 32;
 var LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 var FQDN_RE = new RegExp(`^(?:${LABEL}\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`);
 function read(env, name) {
@@ -29062,8 +29067,64 @@ function normalizeHost(raw) {
 function hostError(name) {
   return `${name} must be a hostname (FQDN) or https://FQDN, without port, path, query or credentials`;
 }
+function hide2(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: false,
+    writable: false,
+    configurable: false
+  });
+}
+function isHttpUrl(raw) {
+  if (!URL.canParse(raw)) return false;
+  const url2 = new URL(raw);
+  return (url2.protocol === "http:" || url2.protocol === "https:") && !url2.username && !url2.password;
+}
+function loadGatewaySettings(env, errors) {
+  const httpHost = read(env, "MeetingInsights_HTTP_HOST") ?? DEFAULT_HTTP_HOST;
+  let httpPort = DEFAULT_HTTP_PORT;
+  const rawPort = read(env, "MeetingInsights_HTTP_PORT");
+  if (rawPort !== void 0) {
+    httpPort = /^\d+$/.test(rawPort) ? Number(rawPort) : NaN;
+    if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535) {
+      errors.push("MeetingInsights_HTTP_PORT must be an integer from 1 to 65535");
+    }
+  }
+  const jwksUrl = read(env, "MeetingInsights_AUTH_JWKS_URL");
+  if (!jwksUrl) errors.push("MeetingInsights_AUTH_JWKS_URL is not set");
+  else if (!isHttpUrl(jwksUrl)) {
+    errors.push(
+      "MeetingInsights_AUTH_JWKS_URL must be an http:// or https:// URL without credentials"
+    );
+  }
+  const issuer = read(env, "MeetingInsights_AUTH_ISSUER");
+  if (!issuer) errors.push("MeetingInsights_AUTH_ISSUER is not set");
+  const audience = read(env, "MeetingInsights_AUTH_AUDIENCE");
+  if (!audience) errors.push("MeetingInsights_AUTH_AUDIENCE is not set");
+  const secret = read(env, "MeetingInsights_GATEWAY_SECRET");
+  if (!secret) errors.push("MeetingInsights_GATEWAY_SECRET is not set");
+  else if (secret.length < MIN_GATEWAY_SECRET_LENGTH) {
+    errors.push(
+      `MeetingInsights_GATEWAY_SECRET must be at least ${MIN_GATEWAY_SECRET_LENGTH} characters`
+    );
+  }
+  if (errors.length > 0 || !jwksUrl || !issuer || !audience || !secret) return void 0;
+  const settings = { httpHost, httpPort, jwksUrl, issuer, audience };
+  hide2(settings, "secret", secret);
+  return Object.freeze(settings);
+}
 function loadConfig(env) {
   const errors = [];
+  let mode = DEFAULT_MODE;
+  const rawMode = read(env, "MeetingInsights_MODE")?.toLowerCase();
+  if (rawMode !== void 0) {
+    if (MODES.includes(rawMode)) {
+      mode = rawMode;
+    } else {
+      mode = "invalid";
+      errors.push(`MeetingInsights_MODE must be one of: ${MODES.join(", ")}`);
+    }
+  }
   const clientId = read(env, "MeetingInsights_CLIENT_ID");
   const clientSecret = read(env, "MeetingInsights_CLIENT_SECRET");
   if (!clientId) errors.push("MeetingInsights_CLIENT_ID is not set");
@@ -29093,17 +29154,15 @@ function loadConfig(env) {
       errors.push(`MeetingInsights_LOG_LEVEL must be one of: ${LOG_LEVELS.join(", ")}`);
     }
   }
-  if (errors.length > 0 || !clientId || !clientSecret || !host || !iamHost) {
-    return { ok: false, errors, logLevel };
+  const gateway = mode === "gateway" ? loadGatewaySettings(env, errors) : void 0;
+  if (errors.length > 0 || mode === "invalid" || !clientId || !clientSecret || !host || !iamHost || mode === "gateway" && !gateway) {
+    return { ok: false, errors, logLevel, mode };
   }
   const config4 = { clientId, host, iamHost, timeoutMs, logLevel };
-  Object.defineProperty(config4, "clientSecret", {
-    value: clientSecret,
-    enumerable: false,
-    writable: false,
-    configurable: false
-  });
-  return { ok: true, config: Object.freeze(config4) };
+  if (gateway) Object.assign(config4, { gateway });
+  hide2(config4, "clientSecret", clientSecret);
+  Object.freeze(config4);
+  return gateway ? { ok: true, mode: "gateway", config: config4 } : { ok: true, mode: "local", config: config4 };
 }
 
 // src/logger.ts

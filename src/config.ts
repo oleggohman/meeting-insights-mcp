@@ -3,6 +3,9 @@
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
+export const MODES = ["local", "gateway"] as const;
+export type Mode = (typeof MODES)[number];
+
 export interface Config {
   readonly clientId: string;
   /** Non-enumerable: never shows up in JSON.stringify, Object.keys or inspect. */
@@ -13,11 +16,33 @@ export interface Config {
   readonly iamHost: string;
   readonly timeoutMs: number;
   readonly logLevel: LogLevel;
+  /** Present only in gateway mode. */
+  readonly gateway?: GatewaySettings;
 }
 
-/** The failure branch still carries the log level, so startup diagnostics honour it. */
+/** Settings read only in gateway mode (Streamable HTTP behind LiteLLM). */
+export interface GatewaySettings {
+  readonly httpHost: string;
+  readonly httpPort: number;
+  /** http(s) URL of the JWKS that signs the caller tokens. */
+  readonly jwksUrl: string;
+  readonly issuer: string;
+  readonly audience: string;
+  /** Non-enumerable, like the client secret. */
+  readonly secret: string;
+}
+
+export type GatewayConfig = Config & { readonly gateway: GatewaySettings };
+
+/**
+ * The failure branch still carries the log level, so startup diagnostics honour it, and the
+ * mode, so the entry point can refuse to fall back to stdio: "invalid" marks an unparseable mode.
+ */
 export type ConfigResult =
-  { ok: true; config: Config } | { ok: false; errors: string[]; logLevel?: LogLevel };
+  // `mode` is optional here so a hand-built `{ ok: true, config }` still means local mode.
+  | { ok: true; mode?: "local"; config: Config }
+  | { ok: true; mode: "gateway"; config: GatewayConfig }
+  | { ok: false; errors: string[]; logLevel?: LogLevel; mode: Mode | "invalid" };
 
 /** EMEA SaaS region; set MeetingInsights_HOST for other regions or installations. */
 export const DEFAULT_HOST = "emea.meetinginsights.com";
@@ -26,6 +51,11 @@ export const DEFAULT_TIMEOUT_MS = 30000;
 /** Largest delay a Node timer takes (2^31 - 1 ms); above it the timeout would fire after 1 ms. */
 export const MAX_TIMEOUT_MS = 2147483647;
 export const DEFAULT_LOG_LEVEL: LogLevel = "info";
+export const DEFAULT_MODE: Mode = "local";
+/** Listen on every interface by default: the gateway runs in a container. */
+export const DEFAULT_HTTP_HOST = "0.0.0.0";
+export const DEFAULT_HTTP_PORT = 8080;
+export const MIN_GATEWAY_SECRET_LENGTH = 32;
 
 const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 // At least two labels; the TLD must start with a letter, which rejects IP addresses.
@@ -53,9 +83,81 @@ function hostError(name: string): string {
   return `${name} must be a hostname (FQDN) or https://FQDN, without port, path, query or credentials`;
 }
 
+/** Defines `key` as a non-enumerable, read-only property, so it never gets serialized. */
+function hide(target: object, key: string, value: string): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+}
+
+/** True for an http(s) URL without userinfo (http is allowed on the private Docker network). */
+function isHttpUrl(raw: string): boolean {
+  if (!URL.canParse(raw)) return false;
+  const url = new URL(raw);
+  return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password;
+}
+
+/** Reads the gateway-only settings, pushing every problem to `errors`. */
+function loadGatewaySettings(
+  env: Record<string, string | undefined>,
+  errors: string[],
+): GatewaySettings | undefined {
+  const httpHost = read(env, "MeetingInsights_HTTP_HOST") ?? DEFAULT_HTTP_HOST;
+
+  let httpPort = DEFAULT_HTTP_PORT;
+  const rawPort = read(env, "MeetingInsights_HTTP_PORT");
+  if (rawPort !== undefined) {
+    httpPort = /^\d+$/.test(rawPort) ? Number(rawPort) : NaN;
+    if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535) {
+      errors.push("MeetingInsights_HTTP_PORT must be an integer from 1 to 65535");
+    }
+  }
+
+  const jwksUrl = read(env, "MeetingInsights_AUTH_JWKS_URL");
+  if (!jwksUrl) errors.push("MeetingInsights_AUTH_JWKS_URL is not set");
+  else if (!isHttpUrl(jwksUrl)) {
+    errors.push(
+      "MeetingInsights_AUTH_JWKS_URL must be an http:// or https:// URL without credentials",
+    );
+  }
+
+  const issuer = read(env, "MeetingInsights_AUTH_ISSUER");
+  if (!issuer) errors.push("MeetingInsights_AUTH_ISSUER is not set");
+  const audience = read(env, "MeetingInsights_AUTH_AUDIENCE");
+  if (!audience) errors.push("MeetingInsights_AUTH_AUDIENCE is not set");
+
+  const secret = read(env, "MeetingInsights_GATEWAY_SECRET");
+  if (!secret) errors.push("MeetingInsights_GATEWAY_SECRET is not set");
+  else if (secret.length < MIN_GATEWAY_SECRET_LENGTH) {
+    errors.push(
+      `MeetingInsights_GATEWAY_SECRET must be at least ${MIN_GATEWAY_SECRET_LENGTH} characters`,
+    );
+  }
+
+  if (errors.length > 0 || !jwksUrl || !issuer || !audience || !secret) return undefined;
+  const settings = { httpHost, httpPort, jwksUrl, issuer, audience } as GatewaySettings;
+  hide(settings, "secret", secret);
+  return Object.freeze(settings);
+}
+
 /** Loads the config from `env`, the only source read. */
 export function loadConfig(env: Record<string, string | undefined>): ConfigResult {
   const errors: string[] = [];
+
+  // Unset or empty means local; an unknown value is an error and marks the result "invalid".
+  let mode: Mode | "invalid" = DEFAULT_MODE;
+  const rawMode = read(env, "MeetingInsights_MODE")?.toLowerCase();
+  if (rawMode !== undefined) {
+    if ((MODES as readonly string[]).includes(rawMode)) {
+      mode = rawMode as Mode;
+    } else {
+      mode = "invalid";
+      errors.push(`MeetingInsights_MODE must be one of: ${MODES.join(", ")}`);
+    }
+  }
 
   const clientId = read(env, "MeetingInsights_CLIENT_ID");
   const clientSecret = read(env, "MeetingInsights_CLIENT_SECRET");
@@ -92,16 +194,26 @@ export function loadConfig(env: Record<string, string | undefined>): ConfigResul
     }
   }
 
-  if (errors.length > 0 || !clientId || !clientSecret || !host || !iamHost) {
-    return { ok: false, errors, logLevel };
+  // The gateway block is read (and validated) only in gateway mode.
+  const gateway = mode === "gateway" ? loadGatewaySettings(env, errors) : undefined;
+
+  if (
+    errors.length > 0 ||
+    mode === "invalid" ||
+    !clientId ||
+    !clientSecret ||
+    !host ||
+    !iamHost ||
+    (mode === "gateway" && !gateway)
+  ) {
+    return { ok: false, errors, logLevel, mode };
   }
 
   const config = { clientId, host, iamHost, timeoutMs, logLevel } as Config;
-  Object.defineProperty(config, "clientSecret", {
-    value: clientSecret,
-    enumerable: false,
-    writable: false,
-    configurable: false,
-  });
-  return { ok: true, config: Object.freeze(config) };
+  if (gateway) Object.assign(config, { gateway });
+  hide(config, "clientSecret", clientSecret);
+  Object.freeze(config);
+  return gateway
+    ? { ok: true, mode: "gateway", config: config as GatewayConfig }
+    : { ok: true, mode: "local", config };
 }

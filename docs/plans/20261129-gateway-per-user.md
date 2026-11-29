@@ -83,9 +83,9 @@
 - Modify: `src/config.ts`
 - Modify: `test/config.test.ts`
 
-- [ ] write tests first: default mode `local` with no gateway fields; `gateway` requires JWKS URL, issuer, audience, secret (each missing one named); secret < 32 chars rejected; port default 8080 and invalid values rejected; host default `0.0.0.0`; unknown mode rejected; empty strings = unset; secret never in `JSON.stringify`/`String()`; the failure branch carries `mode` when parseable (`gateway`), and marks an unparseable mode
-- [ ] implement the settings in `loadConfig` (gateway block only in gateway mode; secret non-enumerable)
-- [ ] run tests — must pass before task 2
+- [x] write tests first: default mode `local` with no gateway fields; `gateway` requires JWKS URL, issuer, audience, secret (each missing one named); secret < 32 chars rejected; port default 8080 and invalid values rejected; host default `0.0.0.0`; unknown mode rejected; empty strings = unset; secret never in `JSON.stringify`/`String()`; the failure branch carries `mode` when parseable (`gateway`), and marks an unparseable mode
+- [x] implement the settings in `loadConfig` (gateway block only in gateway mode; secret non-enumerable)
+- [x] run tests — must pass before task 2
 
 ### Task 2: JWT caller verification and gateway secret
 

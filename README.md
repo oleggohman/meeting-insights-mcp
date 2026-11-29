@@ -59,6 +59,7 @@ The plugin starts the bundled server (`dist/index.js`) with `node` and passes th
 export MeetingInsights_CLIENT_ID="<client id>"
 export MeetingInsights_CLIENT_SECRET="<client secret>"
 export MeetingInsights_HOST="<your-host>.example.com"
+export MeetingInsights_IAM_HOST="iam.audiocodesaas.com"   # optional; this is the default
 ```
 
 The plugin also installs the `meeting-insights` skill.
@@ -71,13 +72,14 @@ Clone the repository. The bundle `dist/index.js` is committed, so no build is ne
 git clone https://github.com/oleggohman/meeting-insights-mcp.git
 ```
 
-Then register the server with Claude Code. Export the three variables first (as shown above) and pass them by reference:
+Then register the server with Claude Code. Export the variables first (as shown above) and pass them by reference:
 
 ```sh
 claude mcp add meeting-insights \
   -e MeetingInsights_CLIENT_ID="$MeetingInsights_CLIENT_ID" \
   -e MeetingInsights_CLIENT_SECRET="$MeetingInsights_CLIENT_SECRET" \
   -e MeetingInsights_HOST="$MeetingInsights_HOST" \
+  -e MeetingInsights_IAM_HOST="$MeetingInsights_IAM_HOST" \
   -- node /path/to/meeting-insights-mcp/dist/index.js
 ```
 
@@ -94,7 +96,8 @@ Or add it to a `.mcp.json` file. This example takes the values from the environm
       "env": {
         "MeetingInsights_CLIENT_ID": "${MeetingInsights_CLIENT_ID}",
         "MeetingInsights_CLIENT_SECRET": "${MeetingInsights_CLIENT_SECRET}",
-        "MeetingInsights_HOST": "${MeetingInsights_HOST}"
+        "MeetingInsights_HOST": "${MeetingInsights_HOST}",
+        "MeetingInsights_IAM_HOST": "${MeetingInsights_IAM_HOST:-iam.audiocodesaas.com}"
       }
     }
   }

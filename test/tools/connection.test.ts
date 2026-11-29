@@ -7,7 +7,7 @@ import { createRecordingsApi } from "../../src/api/recordings.js";
 import { TokenManager } from "../../src/auth/token-manager.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import type { MeetingInsightsApi, ServerDeps } from "../../src/server.js";
-import { connect, memoryLogger, resultText } from "../helpers.js";
+import { connect, GATEWAY_CALLER, gatewayDeps, memoryLogger, resultText } from "../helpers.js";
 
 const NOW = Date.parse("2026-06-15T12:00:00Z");
 const TOKEN = "eyJSECRET-ACCESS-TOKEN-VALUE";
@@ -339,5 +339,101 @@ describe("check_connection (fake client)", () => {
     const { report } = await check(fakeDeps(api));
     expect(report.scopes["extapi/vtt/r"]!.status).toBe("UNTESTED");
     expect(report.scopes["extapi/vtt/r"]!.detail).toContain("X");
+  });
+});
+
+describe("check_connection (gateway mode)", () => {
+  const RECORDINGS = JSON.parse(fixture("recordings-list.json")) as {
+    recordings: Array<{ id: string }>;
+  };
+  const RECORDING = JSON.parse(fixture("recording.json")) as { id: string };
+
+  function underlying() {
+    return {
+      listRecordings: vi.fn(async () => RECORDINGS),
+      listRecordingsWithInsights: vi.fn(async () => RECORDINGS),
+      listUserRecordings: vi.fn(async (..._args: unknown[]) => RECORDINGS),
+      listUserRecordingsWithInsights: vi.fn(async (..._args: unknown[]) => RECORDINGS),
+      getRecording: vi.fn(async (..._args: unknown[]) => RECORDING),
+      probeTranscript: vi.fn(async (..._args: unknown[]) => 200),
+      getAuditLogs: vi.fn(async () => ({ data: [] })),
+    };
+  }
+
+  it("reports mode, caller, hosts, token and scopes; monitor is UNTESTED", async () => {
+    const api = underlying();
+    const { result, report, text } = await check(gatewayDeps(api, { now: () => NOW }));
+    expect(result.isError).toBeFalsy();
+    const full = report as Report & { mode?: string; caller?: string };
+    expect(Object.keys(full)).toEqual(["mode", "caller", "hosts", "token", "scopes"]);
+    expect(full.mode).toBe("gateway");
+    expect(full.caller).toBe(GATEWAY_CALLER);
+    expect(full.hosts).toEqual({ api: "api.example.com", iam: "iam.example.com" });
+    expect(full.token.status).toBe("OK");
+    expect(full.scopes["extapi/metadata/r"]!.status).toBe("OK");
+    expect(full.scopes["extapi/insights/r"]!.status).toBe("OK");
+    expect(full.scopes["extapi/monitor/r"]).toMatchObject({
+      status: "UNTESTED",
+      detail: "not available in gateway mode",
+    });
+    expect(full.scopes["extapi/vtt/r"]!.status).toBe("OK");
+    // Probes name the per-user endpoints they really call.
+    expect(full.scopes["extapi/metadata/r"]!.probe).toBe("GET /recordings/user/{caller}?limit=1");
+    expect(full.scopes["extapi/insights/r"]!.probe).toBe(
+      "GET /recordings/insights/user/{caller}?limit=1",
+    );
+    // Never the token or the gateway secret.
+    expect(text).not.toContain("gateway-secret-value");
+    expect(text).not.toContain(TOKEN);
+  });
+
+  it("probes only through the caller's scope and never calls the log API", async () => {
+    const api = underlying();
+    await check(gatewayDeps(api, { now: () => NOW }));
+    expect(api.listRecordings).not.toHaveBeenCalled();
+    expect(api.listRecordingsWithInsights).not.toHaveBeenCalled();
+    expect(api.listUserRecordings).toHaveBeenNthCalledWith(1, GATEWAY_CALLER, { limit: 1 });
+    expect(api.listUserRecordings).toHaveBeenNthCalledWith(2, GATEWAY_CALLER, {
+      limit: 10,
+      withContent: true,
+    });
+    expect(api.listUserRecordingsWithInsights).toHaveBeenCalledWith(GATEWAY_CALLER, { limit: 1 });
+    // The vtt probe goes through the access check for the caller's own recording.
+    expect(api.getRecording).toHaveBeenCalledWith(RECORDING.id);
+    expect(api.probeTranscript).toHaveBeenCalledWith(RECORDING.id);
+    expect(api.getAuditLogs).not.toHaveBeenCalled();
+  });
+
+  it("vtt probe skips recordings the caller neither owns nor attends", async () => {
+    const api = underlying();
+    const foreign = {
+      recordings: RECORDINGS.recordings.map((r) => ({
+        ...r,
+        meetingOwner: { email: "someone.else@example.com" },
+        participants: [],
+      })),
+    };
+    api.listUserRecordings.mockImplementation(async () => foreign as never);
+    const { report } = await check(gatewayDeps(api, { now: () => NOW }));
+    expect(report.scopes["extapi/vtt/r"]!.status).toBe("UNTESTED");
+    expect(api.probeTranscript).not.toHaveBeenCalled();
+  });
+
+  it("token failure: mode and caller still reported, all scopes UNTESTED", async () => {
+    const api = underlying();
+    const d = gatewayDeps(api);
+    d.tokens = {
+      getToken: async () => {
+        throw new MeetingInsightsError({ code: "AUTH_FAILED", status: 401, description: "no" });
+      },
+      status: () => ({ hasToken: false }),
+    };
+    const { report } = await check(d);
+    const full = report as Report & { mode?: string; caller?: string };
+    expect(full.mode).toBe("gateway");
+    expect(full.caller).toBe(GATEWAY_CALLER);
+    expect(full.token.status).toBe("ERROR");
+    for (const scope of Object.values(full.scopes)) expect(scope.status).toBe("UNTESTED");
+    expect(api.listUserRecordings).not.toHaveBeenCalled();
   });
 });

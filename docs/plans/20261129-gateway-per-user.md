@@ -125,9 +125,9 @@
 - Modify: `src/server.ts`, `src/tools/connection.ts`, `src/prompts.ts`, `src/resources.ts`
 - Modify: `test/server.test.ts`, `test/tools/connection.test.ts`, `test/prompts.test.ts`, `test/resources.test.ts`
 
-- [ ] write tests first: gateway `createServer` lists 10 tools (no log tools) and no `audit_review` prompt; it throws when given an unscoped API; local mode unchanged (13 tools, 4 prompts); `check_connection` in gateway mode reports `mode`, `caller`, monitor `UNTESTED`; resources in gateway mode: list callback only shows the caller's recordings, and a denied read returns the same MCP error (code -32002 and message) as a real 404
-- [ ] implement: `ServerDeps.access` (`{mode: "local"}` default | `{mode: "gateway", caller}`), `ToolContext.access`, mode-dependent registration, the scoped-API guard
-- [ ] run tests — must pass before task 5
+- [x] write tests first: gateway `createServer` lists 10 tools (no log tools) and no `audit_review` prompt; it throws when given an unscoped API; local mode unchanged (13 tools, 4 prompts); `check_connection` in gateway mode reports `mode`, `caller`, monitor `UNTESTED`; resources in gateway mode: list callback only shows the caller's recordings, and a denied read returns the same MCP error (code -32002 and message) as a real 404
+- [x] implement: `ServerDeps.access` (`{mode: "local"}` default | `{mode: "gateway", caller}`), `ToolContext.access`, mode-dependent registration, the scoped-API guard
+- [x] run tests — must pass before task 5
 
 ### Task 5: Gateway HTTP server
 

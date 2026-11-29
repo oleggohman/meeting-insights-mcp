@@ -37494,6 +37494,23 @@ var EMPTY_COMPLETION_RESULT = {
   }
 };
 
+// src/gateway/scoped-api.ts
+var NOT_FOUND = Object.freeze(
+  new MeetingInsightsError({ code: "RESOURCE_NOT_FOUND", status: 404, description: "not found" })
+);
+var NOT_PERMITTED = Object.freeze(
+  new MeetingInsightsError({
+    code: "NOT_PERMITTED",
+    status: 0,
+    description: "not permitted in gateway mode"
+  })
+);
+var SCOPED_API = /* @__PURE__ */ Symbol("meeting-insights.scopedApi");
+function isScopedApi(api) {
+  if (typeof api !== "object" || api === null) return false;
+  return Object.getOwnPropertyDescriptor(api, SCOPED_API)?.value === true;
+}
+
 // src/tools/result.ts
 var READ_ONLY_ANNOTATIONS = { readOnlyHint: true, openWorldHint: true };
 function strictInput(shape) {
@@ -37527,6 +37544,12 @@ var PROBES = {
   monitor: "GET /auditLogs?from=<now-1h>&pageSize=1",
   vtt: "GET /recordings/{id}/transcript (status only)"
 };
+var GATEWAY_PROBES = {
+  ...PROBES,
+  metadata: "GET /recordings/user/{caller}?limit=1",
+  insights: "GET /recordings/insights/user/{caller}?limit=1"
+};
+var GATEWAY_MONITOR = "not available in gateway mode";
 function failure2(probe2, error62) {
   const detail = toToolError(error62);
   if (!(error62 instanceof MeetingInsightsError)) return { status: "ERROR UNKNOWN", probe: probe2, detail };
@@ -37534,17 +37557,18 @@ function failure2(probe2, error62) {
   const status = error62.status === 403 ? "FORBIDDEN" : `ERROR ${error62.code}`;
   return { status, probe: probe2, ...httpStatus, detail };
 }
-async function probe(name, call2) {
+var probesFor = (ctx) => ctx.access.mode === "gateway" ? GATEWAY_PROBES : PROBES;
+async function probe(label, call2) {
   try {
     await call2();
-    return { status: "OK", probe: PROBES[name] };
+    return { status: "OK", probe: label };
   } catch (error62) {
-    return failure2(PROBES[name], error62);
+    return failure2(label, error62);
   }
 }
-var untested = (name, detail) => ({
+var untested = (label, detail) => ({
   status: "UNTESTED",
-  probe: PROBES[name],
+  probe: label,
   detail
 });
 function hasReadyTranscript(recording) {
@@ -37555,48 +37579,57 @@ function hasReadyTranscript(recording) {
   );
 }
 async function probeVtt(ctx) {
+  const label = probesFor(ctx).vtt;
   let recordings;
   try {
     const page = await ctx.api.listRecordings({ limit: VTT_CANDIDATES, withContent: true });
     recordings = page?.recordings ?? [];
   } catch (error62) {
-    return untested("vtt", `could not list recordings with content: ${toToolError(error62)}`);
+    return untested(label, `could not list recordings with content: ${toToolError(error62)}`);
   }
   const candidate = recordings.find(
     (r) => typeof r.id === "string" && r.id && hasReadyTranscript(r)
   );
   if (!candidate) {
     return untested(
-      "vtt",
+      label,
       `no recording with a Ready transcript among the first ${VTT_CANDIDATES} listed`
     );
   }
   const id = candidate.id;
-  return probe("vtt", () => ctx.api.probeTranscript(id));
+  return probe(label, () => ctx.api.probeTranscript(id));
 }
 async function checkConnection(ctx) {
+  const gateway = ctx.access.mode === "gateway";
+  const identity = ctx.access.mode === "gateway" ? { mode: "gateway", caller: ctx.access.caller } : {};
+  const labels = probesFor(ctx);
   const hosts = { api: ctx.config.host, iam: ctx.config.iamHost };
   try {
     await ctx.tokens.getToken();
   } catch (error62) {
     const reason = "no token: probe not run";
     return {
+      ...identity,
       hosts,
       token: { status: "ERROR", error: toToolError(error62) },
       scopes: {
-        [SCOPES.metadata]: untested("metadata", reason),
-        [SCOPES.insights]: untested("insights", reason),
-        [SCOPES.monitor]: untested("monitor", reason),
-        [SCOPES.vtt]: untested("vtt", reason)
+        [SCOPES.metadata]: untested(labels.metadata, reason),
+        [SCOPES.insights]: untested(labels.insights, reason),
+        [SCOPES.monitor]: untested(labels.monitor, gateway ? GATEWAY_MONITOR : reason),
+        [SCOPES.vtt]: untested(labels.vtt, reason)
       }
     };
   }
-  const metadata = await probe("metadata", () => ctx.api.listRecordings({ limit: 1 }));
-  const insights = await probe("insights", () => ctx.api.listRecordingsWithInsights({ limit: 1 }));
+  const metadata = await probe(labels.metadata, () => ctx.api.listRecordings({ limit: 1 }));
+  const insights = await probe(
+    labels.insights,
+    () => ctx.api.listRecordingsWithInsights({ limit: 1 })
+  );
   const from = new Date(ctx.now() - HOUR_MS).toISOString();
-  const monitor = await probe("monitor", () => ctx.api.getAuditLogs({ from, pageSize: 1 }));
-  const vtt = metadata.status === "OK" ? await probeVtt(ctx) : untested("vtt", "metadata probe failed, so no recording to test");
+  const monitor = gateway ? untested(labels.monitor, GATEWAY_MONITOR) : await probe(labels.monitor, () => ctx.api.getAuditLogs({ from, pageSize: 1 }));
+  const vtt = metadata.status === "OK" ? await probeVtt(ctx) : untested(labels.vtt, "metadata probe failed, so no recording to test");
   return {
+    ...identity,
     hosts,
     token: { status: "OK", ...ctx.tokens.status() },
     scopes: {
@@ -37856,7 +37889,7 @@ function auditReview(from, to) {
     UNTRUSTED_RULE
   ].join("\n");
 }
-function registerPrompts(server) {
+function registerPrompts(server, options = {}) {
   const recordingId = safeText("Recording id (recordings[].id from a list tool)");
   server.registerPrompt(
     "summarize_meeting",
@@ -37892,6 +37925,7 @@ function registerPrompts(server) {
       return userMessage(meetingsDigest(upn, from, to));
     }
   );
+  if (options.gateway) return;
   server.registerPrompt(
     "audit_review",
     {
@@ -38427,12 +38461,20 @@ var VERSION = true ? "0.2.3" : pkg.version;
 
 // src/server.ts
 var SERVER_NAME = "meeting-insights-mcp";
+var LOCAL = Object.freeze({ mode: "local" });
 function createRunner(deps) {
   const { config: config4, api, tokens, logger } = deps;
   if (config4.ok && (!api || !tokens)) {
     throw new Error("createServer: api and tokens are required when the config is valid");
   }
-  const ctx = config4.ok && api && tokens ? { config: config4.config, api, tokens, logger, now: deps.now ?? Date.now } : void 0;
+  const ctx = config4.ok && api && tokens ? {
+    config: config4.config,
+    api,
+    tokens,
+    logger,
+    now: deps.now ?? Date.now,
+    access: deps.access ?? LOCAL
+  } : void 0;
   return async (handler, requiredScopes = []) => {
     if (!ctx) return configError(config4.ok ? [] : config4.errors);
     try {
@@ -38443,15 +38485,23 @@ function createRunner(deps) {
     }
   };
 }
+function assertGatewayDeps(deps, caller) {
+  if (!deps.config.ok) throw new Error("createServer: gateway mode needs a valid config");
+  if (!caller.trim()) throw new Error("createServer: gateway mode needs a caller");
+  if (!isScopedApi(deps.api)) throw new Error("createServer: gateway mode needs a scoped API");
+}
 function createServer(deps) {
+  const access = deps.access ?? LOCAL;
+  const gateway = access.mode === "gateway";
+  if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
   registerConnectionTool(server, run);
   registerRecordingListTools(server, run);
   registerRecordingDetailTools(server, run);
-  registerLogTools(server, run);
+  if (!gateway) registerLogTools(server, run);
   registerResources(server, deps);
-  registerPrompts(server);
+  registerPrompts(server, { gateway });
   return server;
 }
 

@@ -26,6 +26,10 @@ export interface ScopeResult {
 }
 
 export interface ConnectionReport {
+  /** Gateway mode only, before the hosts. */
+  mode?: "gateway";
+  /** Gateway mode only: the caller email the scoped API answers for. */
+  caller?: string;
   hosts: { api: string; iam: string };
   token: { status: "OK" | "ERROR"; error?: string } & Partial<{
     hasToken: boolean;
@@ -42,6 +46,17 @@ const PROBES = {
   vtt: "GET /recordings/{id}/transcript (status only)",
 } as const;
 
+type ProbeName = keyof typeof PROBES;
+
+/** Gateway mode: the lists go to the caller's endpoints (the scoped API rewrites them). */
+const GATEWAY_PROBES: Record<ProbeName, string> = {
+  ...PROBES,
+  metadata: "GET /recordings/user/{caller}?limit=1",
+  insights: "GET /recordings/insights/user/{caller}?limit=1",
+};
+
+const GATEWAY_MONITOR = "not available in gateway mode";
+
 function failure(probe: string, error: unknown): ScopeResult {
   const detail = toToolError(error);
   if (!(error instanceof MeetingInsightsError)) return { status: "ERROR UNKNOWN", probe, detail };
@@ -50,18 +65,20 @@ function failure(probe: string, error: unknown): ScopeResult {
   return { status, probe, ...httpStatus, detail };
 }
 
-async function probe(name: keyof typeof PROBES, call: () => Promise<unknown>) {
+const probesFor = (ctx: ToolContext) => (ctx.access.mode === "gateway" ? GATEWAY_PROBES : PROBES);
+
+async function probe(label: string, call: () => Promise<unknown>) {
   try {
     await call();
-    return { status: "OK", probe: PROBES[name] } satisfies ScopeResult;
+    return { status: "OK", probe: label } satisfies ScopeResult;
   } catch (error) {
-    return failure(PROBES[name], error);
+    return failure(label, error);
   }
 }
 
-const untested = (name: keyof typeof PROBES, detail: string): ScopeResult => ({
+const untested = (label: string, detail: string): ScopeResult => ({
   status: "UNTESTED",
-  probe: PROBES[name],
+  probe: label,
   detail,
 });
 
@@ -78,55 +95,68 @@ function hasReadyTranscript(recording: Recording): boolean {
 }
 
 async function probeVtt(ctx: ToolContext): Promise<ScopeResult> {
+  const label = probesFor(ctx).vtt;
   let recordings: Recording[];
   try {
     const page = await ctx.api.listRecordings({ limit: VTT_CANDIDATES, withContent: true });
     recordings = page?.recordings ?? [];
   } catch (error) {
-    return untested("vtt", `could not list recordings with content: ${toToolError(error)}`);
+    return untested(label, `could not list recordings with content: ${toToolError(error)}`);
   }
   const candidate = recordings.find(
     (r) => typeof r.id === "string" && r.id && hasReadyTranscript(r),
   );
   if (!candidate) {
     return untested(
-      "vtt",
+      label,
       `no recording with a Ready transcript among the first ${VTT_CANDIDATES} listed`,
     );
   }
   const id = candidate.id as string;
-  return probe("vtt", () => ctx.api.probeTranscript(id));
+  return probe(label, () => ctx.api.probeTranscript(id));
 }
 
 export async function checkConnection(ctx: ToolContext): Promise<ConnectionReport> {
+  const gateway = ctx.access.mode === "gateway";
+  // Local mode keeps its exact report shape; gateway mode leads with the mode and the caller.
+  const identity: Pick<ConnectionReport, "mode" | "caller"> =
+    ctx.access.mode === "gateway" ? { mode: "gateway", caller: ctx.access.caller } : {};
+  const labels = probesFor(ctx);
   const hosts = { api: ctx.config.host, iam: ctx.config.iamHost };
   try {
     await ctx.tokens.getToken();
   } catch (error) {
     const reason = "no token: probe not run";
     return {
+      ...identity,
       hosts,
       token: { status: "ERROR", error: toToolError(error) },
       scopes: {
-        [SCOPES.metadata]: untested("metadata", reason),
-        [SCOPES.insights]: untested("insights", reason),
-        [SCOPES.monitor]: untested("monitor", reason),
-        [SCOPES.vtt]: untested("vtt", reason),
+        [SCOPES.metadata]: untested(labels.metadata, reason),
+        [SCOPES.insights]: untested(labels.insights, reason),
+        [SCOPES.monitor]: untested(labels.monitor, gateway ? GATEWAY_MONITOR : reason),
+        [SCOPES.vtt]: untested(labels.vtt, reason),
       },
     };
   }
 
   // Sequential on purpose: four light requests, kind to the rate limit.
-  const metadata = await probe("metadata", () => ctx.api.listRecordings({ limit: 1 }));
-  const insights = await probe("insights", () => ctx.api.listRecordingsWithInsights({ limit: 1 }));
+  const metadata = await probe(labels.metadata, () => ctx.api.listRecordings({ limit: 1 }));
+  const insights = await probe(labels.insights, () =>
+    ctx.api.listRecordingsWithInsights({ limit: 1 }),
+  );
   const from = new Date(ctx.now() - HOUR_MS).toISOString();
-  const monitor = await probe("monitor", () => ctx.api.getAuditLogs({ from, pageSize: 1 }));
+  // The scoped API refuses the log methods, so gateway mode does not even try.
+  const monitor = gateway
+    ? untested(labels.monitor, GATEWAY_MONITOR)
+    : await probe(labels.monitor, () => ctx.api.getAuditLogs({ from, pageSize: 1 }));
   const vtt =
     metadata.status === "OK"
       ? await probeVtt(ctx)
-      : untested("vtt", "metadata probe failed, so no recording to test");
+      : untested(labels.vtt, "metadata probe failed, so no recording to test");
 
   return {
+    ...identity,
     hosts,
     token: { status: "OK", ...ctx.tokens.status() },
     scopes: {

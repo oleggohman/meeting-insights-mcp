@@ -2,9 +2,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import { MeetingInsightsError } from "../src/api/errors.js";
 import { loadConfig } from "../src/config.js";
-import { createServer, SERVER_NAME, type ServerDeps } from "../src/server.js";
+import {
+  createServer,
+  SERVER_NAME,
+  type MeetingInsightsApi,
+  type ServerDeps,
+} from "../src/server.js";
 import { toolError, toolResult } from "../src/tools/result.js";
-import { connect, memoryLogger, resultText } from "./helpers.js";
+import { createAccessCache } from "../src/gateway/access-cache.js";
+import { createScopedApi } from "../src/gateway/scoped-api.js";
+import {
+  connect,
+  GATEWAY_CALLER,
+  gatewayConfig,
+  gatewayDeps,
+  memoryLogger,
+  resultText,
+} from "./helpers.js";
 
 const missingConfig = (): ServerDeps => ({
   config: loadConfig({}),
@@ -49,6 +63,105 @@ describe("createServer", () => {
       MeetingInsights_HOST: "api.example.com",
     });
     expect(() => createServer({ config, logger: memoryLogger() })).toThrow(/api.*tokens/i);
+  });
+});
+
+const LOG_TOOLS = ["get_audit_logs", "get_system_activity_logs", "get_api_activity_logs"];
+const GATEWAY_TOOLS = [
+  "check_connection",
+  "get_insight_content",
+  "get_recording",
+  "get_recording_insights",
+  "get_template_content",
+  "get_transcript",
+  "list_recordings",
+  "list_recordings_with_insights",
+  "list_user_recordings",
+  "list_user_recordings_with_insights",
+];
+
+function validLocalDeps(access?: ServerDeps["access"]): ServerDeps {
+  const config = loadConfig({
+    MeetingInsights_CLIENT_ID: "id",
+    MeetingInsights_CLIENT_SECRET: "secret",
+    MeetingInsights_HOST: "api.example.com",
+  });
+  return {
+    config,
+    api: {} as MeetingInsightsApi,
+    tokens: { getToken: async () => "token", status: () => ({ hasToken: true }) } as never,
+    logger: memoryLogger(),
+    ...(access ? { access } : {}),
+  };
+}
+
+describe("createServer modes", () => {
+  it("local mode (default and explicit) registers 13 tools and 4 prompts", async () => {
+    for (const d of [validLocalDeps(), validLocalDeps({ mode: "local" }), missingConfig()]) {
+      const { client, close } = await connect(d);
+      const { tools } = await client.listTools();
+      const { prompts } = await client.listPrompts();
+      await close();
+      expect(tools).toHaveLength(13);
+      for (const name of LOG_TOOLS) expect(tools.map((t) => t.name)).toContain(name);
+      expect(prompts.map((p) => p.name).sort()).toEqual(
+        ["action_items", "audit_review", "meetings_digest", "summarize_meeting"].sort(),
+      );
+    }
+  });
+
+  it("gateway mode registers exactly the 10 gateway tools and no audit_review prompt", async () => {
+    const { client, close } = await connect(gatewayDeps({}));
+    const { tools } = await client.listTools();
+    const { prompts } = await client.listPrompts();
+    await close();
+    expect(tools.map((t) => t.name).sort()).toEqual(GATEWAY_TOOLS);
+    for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(true);
+    expect(prompts.map((p) => p.name).sort()).toEqual(
+      ["action_items", "meetings_digest", "summarize_meeting"].sort(),
+    );
+  });
+
+  it("gateway mode: calling a log tool is an unknown-tool error and never reaches the API", async () => {
+    const getAuditLogs = vi.fn(async () => ({ data: [] }));
+    const { client, close } = await connect(gatewayDeps({ getAuditLogs }));
+    for (const name of LOG_TOOLS) {
+      const result = await client.callTool({ name, arguments: {} }).catch((e: Error) => e);
+      const text = result instanceof Error ? result.message : resultText(result);
+      expect(text).toMatch(new RegExp(`${name}.*not found`, "i"));
+    }
+    await close();
+    expect(getAuditLogs).not.toHaveBeenCalled();
+  });
+
+  it("gateway mode refuses an unscoped API at construction time", () => {
+    const base = { ...gatewayDeps({}) };
+    expect(() => createServer({ ...base, api: {} as MeetingInsightsApi })).toThrow(/scoped/i);
+    // A spread copy of a scoped API loses the brand.
+    expect(() => createServer({ ...base, api: { ...base.api! } })).toThrow(/scoped/i);
+    expect(() => createServer({ ...base, api: undefined })).toThrow(/scoped/i);
+  });
+
+  it("gateway mode refuses an invalid config and a missing caller", () => {
+    const base = gatewayDeps({});
+    expect(() => createServer({ ...base, config: loadConfig({}) })).toThrow(/gateway/i);
+    expect(() => createServer({ ...base, access: { mode: "gateway", caller: " " } })).toThrow(
+      /caller/i,
+    );
+  });
+
+  it("gateway mode accepts a scoped API built for the caller", () => {
+    const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 500 });
+    const api = createScopedApi({} as MeetingInsightsApi, GATEWAY_CALLER, { cache });
+    expect(() =>
+      createServer({
+        config: gatewayConfig(),
+        api,
+        tokens: { getToken: async () => "t", status: () => ({ hasToken: true }) } as never,
+        logger: memoryLogger(),
+        access: { mode: "gateway", caller: GATEWAY_CALLER },
+      }),
+    ).not.toThrow();
   });
 });
 

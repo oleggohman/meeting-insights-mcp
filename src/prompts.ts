@@ -207,7 +207,12 @@ function auditReview(from: string, to?: string): string {
   ].join("\n");
 }
 
-export function registerPrompts(server: McpServer): void {
+export interface PromptOptions {
+  /** Gateway mode: leave out audit_review (its log tools are not registered). */
+  readonly gateway?: boolean;
+}
+
+export function registerPrompts(server: McpServer, options: PromptOptions = {}): void {
   const recordingId = safeText("Recording id (recordings[].id from a list tool)");
 
   server.registerPrompt(
@@ -249,6 +254,8 @@ export function registerPrompts(server: McpServer): void {
       return userMessage(meetingsDigest(upn, from, to));
     },
   );
+
+  if (options.gateway) return;
 
   server.registerPrompt(
     "audit_review",

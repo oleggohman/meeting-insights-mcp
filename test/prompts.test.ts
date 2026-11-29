@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig, type Config } from "../src/config.js";
 import type { MeetingInsightsApi, ServerDeps } from "../src/server.js";
-import { connect, memoryLogger } from "./helpers.js";
+import { connect, gatewayDeps, memoryLogger } from "./helpers.js";
 
 type Client = Awaited<ReturnType<typeof connect>>["client"];
 
@@ -429,5 +429,36 @@ describe("drift guard", () => {
         }
       }
     });
+  });
+});
+
+describe("prompts in gateway mode", () => {
+  it("lists the three meeting prompts and no audit_review", async () => {
+    const { prompts } = await withClient(gatewayDeps({}), (c) => c.listPrompts());
+    expect(prompts.map((p) => p.name).sort()).toEqual(
+      ["action_items", "meetings_digest", "summarize_meeting"].sort(),
+    );
+  });
+
+  it("refuses to render audit_review", async () => {
+    const error = await withClient(gatewayDeps({}), (c) =>
+      render(c, "audit_review", { from: PERIOD.from }).catch((e: Error) => e),
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/audit_review/);
+  });
+
+  it("every tool named in a gateway prompt is registered in gateway mode", async () => {
+    const api = trapApi();
+    await withClient(gatewayDeps(api as never), async (c) => {
+      const { tools } = await c.listTools();
+      const names = new Set(tools.map((t) => t.name));
+      for (const { name, args } of ALL_RENDERS.filter((r) => r.name !== "audit_review")) {
+        const text = await render(c, name, args);
+        for (const tool of backtickedNames(text))
+          expect(names.has(tool), `${name}: ${tool}`).toBe(true);
+      }
+    });
+    expect(api.anything).not.toHaveBeenCalled();
   });
 });

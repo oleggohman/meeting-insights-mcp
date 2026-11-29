@@ -5,6 +5,7 @@ import type { LogsApi } from "./api/logs.js";
 import type { RecordingsApi } from "./api/recordings.js";
 import type { TokenManager } from "./auth/token-manager.js";
 import type { Config, ConfigResult } from "./config.js";
+import { isScopedApi } from "./gateway/scoped-api.js";
 import type { Logger } from "./logger.js";
 import { registerPrompts } from "./prompts.js";
 import { registerResources } from "./resources.js";
@@ -22,6 +23,15 @@ export type MeetingInsightsApi = RecordingsApi & LogsApi;
 
 export type TokenSource = Pick<TokenManager, "getToken" | "status">;
 
+/**
+ * Who the server answers for. Local (stdio): whoever holds the API keys sees everything.
+ * Gateway: one caller (email); the API must be the caller's scoped API.
+ */
+export type Access =
+  { readonly mode: "local" } | { readonly mode: "gateway"; readonly caller: string };
+
+const LOCAL: Access = Object.freeze({ mode: "local" });
+
 export interface ServerDeps {
   config: ConfigResult;
   /** Required when the config is valid. */
@@ -31,6 +41,8 @@ export interface ServerDeps {
   logger: Logger;
   /** Clock for default time windows; defaults to Date.now. */
   now?: () => number;
+  /** Defaults to local mode. */
+  access?: Access;
 }
 
 /** What a tool handler gets once the config is known to be valid. */
@@ -40,6 +52,7 @@ export interface ToolContext {
   tokens: TokenSource;
   logger: Logger;
   now: () => number;
+  access: Access;
 }
 
 /**
@@ -58,7 +71,14 @@ function createRunner(deps: ServerDeps): ToolRunner {
   }
   const ctx: ToolContext | undefined =
     config.ok && api && tokens
-      ? { config: config.config, api, tokens, logger, now: deps.now ?? Date.now }
+      ? {
+          config: config.config,
+          api,
+          tokens,
+          logger,
+          now: deps.now ?? Date.now,
+          access: deps.access ?? LOCAL,
+        }
       : undefined;
   return async (handler, requiredScopes = []) => {
     if (!ctx) return configError(config.ok ? [] : config.errors);
@@ -71,14 +91,28 @@ function createRunner(deps: ServerDeps): ToolRunner {
   };
 }
 
+/**
+ * Gateway mode never runs half-configured or with the org-wide API: tools, resources and
+ * check_connection must only ever see the caller's scoped API.
+ */
+function assertGatewayDeps(deps: ServerDeps, caller: string): void {
+  if (!deps.config.ok) throw new Error("createServer: gateway mode needs a valid config");
+  if (!caller.trim()) throw new Error("createServer: gateway mode needs a caller");
+  if (!isScopedApi(deps.api)) throw new Error("createServer: gateway mode needs a scoped API");
+}
+
 export function createServer(deps: ServerDeps): McpServer {
+  const access = deps.access ?? LOCAL;
+  const gateway = access.mode === "gateway";
+  if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
   registerConnectionTool(server, run);
   registerRecordingListTools(server, run);
   registerRecordingDetailTools(server, run);
-  registerLogTools(server, run);
+  // The log tools read org-wide data: not available to a single gateway caller.
+  if (!gateway) registerLogTools(server, run);
   registerResources(server, deps);
-  registerPrompts(server);
+  registerPrompts(server, { gateway });
   return server;
 }

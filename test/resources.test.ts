@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MeetingInsightsError } from "../src/api/errors.js";
 import { loadConfig, type Config } from "../src/config.js";
 import type { MeetingInsightsApi, ServerDeps } from "../src/server.js";
-import { connect, memoryLogger } from "./helpers.js";
+import { connect, GATEWAY_CALLER, gatewayDeps, memoryLogger } from "./helpers.js";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -355,5 +355,87 @@ describe("resources/list", () => {
       expect(line).not.toContain("Weekly Sync");
       expect(line).not.toContain("example.com");
     }
+  });
+});
+
+describe("resources in gateway mode", () => {
+  const OWN = RECORDINGS_LIST.recordings[0]!;
+  const FOREIGN_OWNER = { email: "someone.else@example.com" };
+  const REAL_404 = () =>
+    new MeetingInsightsError({
+      code: "RESOURCE_NOT_FOUND",
+      status: 404,
+      description: "Recording rec-x does not exist",
+      requestId: "req-404-example",
+      timestamp: "2026-06-12T00:00:00Z",
+    });
+
+  function underlying() {
+    return {
+      ...fakeApi(),
+      listUserRecordings: vi.fn(async (..._args: unknown[]) => ({
+        ...RECORDINGS_LIST,
+        recordings: [
+          OWN,
+          { ...OWN, id: "foreign-1", subject: "Not yours", meetingOwner: FOREIGN_OWNER },
+        ],
+      })),
+    };
+  }
+
+  it("the list callback lists only the caller's recordings via the user endpoint", async () => {
+    const api = underlying();
+    const { resources } = await withClient(gatewayDeps(api, { now: () => NOW }), (c) =>
+      c.listResources(),
+    );
+    expect(resources.map((r) => r.uri)).toEqual([`${BASE}/${OWN.id}`]);
+    expect(api.listRecordings).not.toHaveBeenCalled();
+    expect(api.listUserRecordings).toHaveBeenCalledWith(GATEWAY_CALLER, {
+      from: SEVEN_DAYS_AGO,
+      limit: 20,
+      sortBy: "startTime",
+      sortDirection: -1,
+    });
+  });
+
+  const URIS = [
+    `${BASE}/rec-x`,
+    `${BASE}/rec-x/insights`,
+    `${BASE}/rec-x/insights/sum_5c1a2b3d`,
+    `${BASE}/rec-x/templates/tpl-1`,
+    `${BASE}/rec-x/transcript`,
+  ];
+
+  it.each(URIS)("a denied read of %s is the same MCP error as a real 404", async (uri) => {
+    const denied = underlying();
+    denied.getRecording.mockImplementation(async () => ({ ...OWN, meetingOwner: FOREIGN_OWNER }));
+    const deniedError = await readError(gatewayDeps(denied), uri);
+
+    const missing = underlying();
+    missing.getRecording.mockImplementation(async () => {
+      throw REAL_404();
+    });
+    const missingError = await readError(gatewayDeps(missing), uri);
+
+    expect(deniedError).toBeInstanceOf(McpError);
+    expect(deniedError.code).toBe(-32002);
+    expect(missingError.code).toBe(-32002);
+    expect(deniedError.message).toBe(missingError.message);
+    expect(deniedError.message).not.toContain("req-404-example");
+    expect(deniedError.message).not.toContain("someone.else");
+    // The by-id content call is never made when the access check fails.
+    for (const api of [denied, missing]) {
+      expect(api.getInsightContent).not.toHaveBeenCalled();
+      expect(api.getTemplateContent).not.toHaveBeenCalled();
+      expect(api.getTranscript).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an allowed read returns the recording", async () => {
+    const api = underlying();
+    const { contents } = await withClient(gatewayDeps(api), (c) =>
+      c.readResource({ uri: `${BASE}/${OWN.id}` }),
+    );
+    expect(JSON.parse((contents[0] as { text: string }).text)).toEqual(RECORDING);
   });
 });

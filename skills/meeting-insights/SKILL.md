@@ -6,9 +6,11 @@ description: Use when the user asks about meetings recorded in AudioCodes Meetin
 
 # Meeting Insights
 
-The `meeting-insights` MCP server is a read-only bridge to the Meeting Insights Integration API. It exposes 13 tools, 5 resource templates and 4 prompts. This skill explains how to get correct answers with few calls, and how to avoid the API's traps.
+The `meeting-insights` MCP server is a read-only bridge to the Meeting Insights Integration API. It exposes 13 tools, 5 resource templates and 4 prompts (10 tools and 3 prompts in gateway mode, see below). This skill explains how to get correct answers with few calls, and how to avoid the API's traps.
 
 **Other meeting sources.** Other connectors (calendar, Claude Meetings, a note-taker) may also hold the user's meetings. For "my latest meetings" with no source named, check them too and say which source each meeting came from; when the user names Meeting Insights, use only this server.
+
+**Gateway mode (behind LiteLLM).** When `check_connection` reports `mode: "gateway"`, the server answers for one caller (its `caller` email) and returns only meetings that caller owns or attended. `list_recordings` and `list_recordings_with_insights` already return just the caller's meetings; the `list_user_*` tools accept only the caller's own email as `upn` (any other gives "not permitted in gateway mode"). A recording, insight or template outside that set is "not found", exactly like one that does not exist: do not retry with other ids or `upn`s; say the meeting is not visible to this user. Recordings only shared with the user are not visible. The three log tools and the `audit_review` prompt are not available, and `extapi/monitor/r` is always `UNTESTED`. Empty lists for a user who certainly has meetings usually mean their LiteLLM email differs from their Meeting Insights UPN: report the `caller` from `check_connection`.
 
 **Times are UTC.** `startTime`, `endTime` and every `from`/`to` are UTC. Convert the user's local day ("yesterday", "this morning") to a UTC range before calling, and show times back in the user's time zone.
 

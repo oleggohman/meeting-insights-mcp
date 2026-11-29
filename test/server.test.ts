@@ -122,6 +122,23 @@ describe("createServer modes", () => {
     );
   });
 
+  it("check_connection describes the /auditLogs probe in local mode only", async () => {
+    const describeTool = async (deps: ServerDeps) => {
+      const { client, close } = await connect(deps);
+      const { tools } = await client.listTools();
+      await close();
+      return tools.find((t) => t.name === "check_connection")!.description!;
+    };
+    const local = await describeTool(missingConfig());
+    expect(local).toContain("GET /auditLogs");
+
+    const gateway = await describeTool(gatewayDeps({}));
+    expect(gateway).not.toContain("/auditLogs");
+    expect(gateway).toMatch(/extapi\/monitor\/r[^.]*UNTESTED/);
+    expect(gateway).toContain("GET /recordings/user/{caller}");
+    expect(gateway).toMatch(/caller email/);
+  });
+
   it("gateway mode: calling a log tool is an unknown-tool error and never reaches the API", async () => {
     const getAuditLogs = vi.fn(async () => ({ data: [] }));
     const { client, close } = await connect(gatewayDeps({ getAuditLogs }));

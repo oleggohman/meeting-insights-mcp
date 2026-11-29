@@ -40826,12 +40826,14 @@ async function checkConnection(ctx) {
     }
   };
 }
-function registerConnectionTool(server, run) {
+var LOCAL_DESCRIPTION = "Checks the Meeting Insights API connection: configured hosts, bearer token expiry (never the token itself) and one probe per scope, each reported as OK, FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings), extapi/insights/r (GET /recordings/insights, also needs metadata), extapi/monitor/r (GET /auditLogs, last hour) and extapi/vtt/r (transcript status of the first recording with a Ready transcript; untested if there is none). Returns no meeting content.";
+var GATEWAY_DESCRIPTION = "Checks the Meeting Insights API connection in gateway mode: the mode, the caller email the server answers for, configured hosts, bearer token expiry (never the token itself) and one probe per scope, each reported as OK, FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings/user/{caller}), extapi/insights/r (GET /recordings/insights/user/{caller}, also needs metadata) and extapi/vtt/r (transcript status of the caller's first recording with a Ready transcript; untested if there is none); extapi/monitor/r is always UNTESTED, the log tools are not available in gateway mode. Returns no meeting content.";
+function registerConnectionTool(server, run, options = {}) {
   server.registerTool(
     "check_connection",
     {
       title: "Check Meeting Insights connection",
-      description: "Checks the Meeting Insights API connection: configured hosts, bearer token expiry (never the token itself) and one probe per scope, each reported as OK, FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings), extapi/insights/r (GET /recordings/insights, also needs metadata), extapi/monitor/r (GET /auditLogs, last hour) and extapi/vtt/r (transcript status of the first recording with a Ready transcript; untested if there is none). Returns no meeting content.",
+      description: options.gateway ? GATEWAY_DESCRIPTION : LOCAL_DESCRIPTION,
       // No arguments, but still strict: an unknown one is a validation error like on every tool.
       inputSchema: strictInput({}),
       annotations: READ_ONLY_ANNOTATIONS
@@ -41682,7 +41684,7 @@ function createServer2(deps) {
   if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
-  registerConnectionTool(server, run);
+  registerConnectionTool(server, run, { gateway });
   registerRecordingListTools(server, run);
   registerRecordingDetailTools(server, run);
   if (!gateway) registerLogTools(server, run);

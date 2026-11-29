@@ -107,7 +107,7 @@ export function createServer(deps: ServerDeps): McpServer {
   if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
-  registerConnectionTool(server, run);
+  registerConnectionTool(server, run, { gateway });
   registerRecordingListTools(server, run);
   registerRecordingDetailTools(server, run);
   // The log tools read org-wide data: not available to a single gateway caller.

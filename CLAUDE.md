@@ -4,25 +4,36 @@ Conventions for agents working on this repository. See `README.md` for what the 
 
 ## What this is
 
-A read-only stdio MCP server for the AudioCodes Meeting Insights Integration API v1, shipped as a Claude Code plugin. The source of truth for paths, parameters, enums and response shapes is `docs/api/meeting-insights-openapi.json`, except for the known deviations below.
+A read-only MCP server for the AudioCodes Meeting Insights Integration API v1, shipped as a Claude Code plugin (local stdio mode) and as a Docker image for running behind LiteLLM (gateway mode, Streamable HTTP, per-user access). The source of truth for paths, parameters, enums and response shapes is `docs/api/meeting-insights-openapi.json`, except for the known deviations below.
 
 ## Layers
 
 Dependencies point one way only:
 
 ```
-config → auth → api → tools / resources / prompts → server → index
+config → auth → api → gateway → tools / resources / prompts → server → index
 ```
 
 - `src/config.ts`: reads and validates the `MeetingInsights_*` env vars, the only config source. Pure: takes `env` as its argument.
 - As a plugin, `.mcp.json` fills the credential and host vars from the `userConfig` in `.claude-plugin/plugin.json` (`${user_config.*}`); `test/packaging.test.ts` keeps the two in sync.
 - `src/auth/token-manager.ts`: client-credentials token, cache, refresh, single-flight.
 - `src/api/`: HTTP core (`http.ts`: auth, 401 retry, 429 backoff, `redirect: "error"`, timeouts), errors, query building, paging, one typed method per operation.
+- `src/gateway/`: gateway mode only. `auth.ts` verifies the LiteLLM-signed caller JWT (RS256 against the JWKS, `iss`, `aud`, `exp`, non-empty `email`) and the `X-MeetingInsights-Gateway-Secret` header; `scoped-api.ts` (`createScopedApi`) is the per-user access policy, a `MeetingInsightsApi` decorator for one caller email; `access-cache.ts` caches its allow/deny decisions (60 s, per caller); `http.ts` is the stateless Streamable HTTP server (`POST /mcp`, `GET /healthz`) that builds one `McpServer` per request, bound to that request's caller.
 - `src/tools/`, `src/resources.ts`, `src/prompts.ts`: the MCP surface. They talk to the API only through the injected client.
 - `src/server.ts`: `createServer(deps)`. All I/O comes in through `deps`, so it is testable.
-- `src/index.ts`: the only place that wires the real `process.env`, `fetch`, logger and stdio transport.
+- `src/startup.ts`: pure startup decisions for the entry point (`planStartup`: stdio, gateway or exit; the secrets the logger masks).
+- `src/index.ts`: the only place that wires the real `process.env`, `fetch`, logger and the stdio or HTTP transport.
 
 Keep logic out of `index.ts`. New behaviour goes in the lowest layer that owns it.
+
+## Gateway mode rules
+
+Gateway mode is a security boundary: each caller sees only the recordings they own (`meetingOwner.email`) or attended (`participants[].email`), matched case-insensitively on the LiteLLM user email. Local mode is unchanged and must stay so.
+
+- **Every gateway-mode data path goes through `createScopedApi`.** Tools, resources, prompts and `check_connection` get only the caller's scoped API; `createServer` refuses an unscoped API in gateway mode. Never hand the org-wide client to anything that serves a gateway request, and never add a bypass.
+- **One NOT_FOUND.** Every denial and every 404 on a by-id path throws the fixed `NOT_FOUND` from `scoped-api.ts` (no request id, no timestamp), so "exists but not yours" and "does not exist" look the same. Refusals of a foreign `upn` or a log method use `NOT_PERMITTED` (status 0, no scopes line), never a 403.
+- **New tools and resources** need gateway-mode security tests (another user's id gives the same error as a missing one; lists never contain a foreign recording; see `test/gateway/acceptance.test.ts`). Org-wide data (the log tools, `audit_review`) is not registered in gateway mode.
+- No fallback to full access when the identity is missing, invalid or expired: the request gets 401 before any tool runs. The caller comes only from the token's `email` claim, never from a client-supplied header or argument.
 
 ## Development rules
 

@@ -11,6 +11,11 @@ What's included:
 
 The server never writes to Meeting Insights. Every tool is annotated `readOnlyHint: true`.
 
+It runs in one of two modes:
+
+- **Local mode** (default, stdio): for a person who runs the server on their own machine, as a Claude Code plugin or any stdio MCP client, with API keys they were given. Whoever has the API keys sees every meeting in the tenant and all tools.
+- **Gateway mode** (Streamable HTTP, version 0.3.0 or later): for a server shared behind a [LiteLLM](https://docs.litellm.ai) proxy. The server still uses the organization's API keys, but each caller sees only the meetings they own or attended, identified by their LiteLLM user email. See [Gateway mode (LiteLLM)](#gateway-mode-litellm).
+
 ## Prerequisites
 
 - **Node.js 20 or later** to run the server. (Working on the code needs Node.js 22.12 or later; see [Development](#development).)
@@ -28,7 +33,7 @@ The server never writes to Meeting Insights. Every tool is annotated `readOnlyHi
 
 ## Configuration
 
-The server reads its configuration from six environment variables, and from nothing else. An empty value counts as unset.
+The server reads its configuration from environment variables, and from nothing else. An empty value counts as unset. The six below apply to both modes; gateway mode adds [its own settings](#gateway-settings).
 
 | Variable                        | Required | Default                    | Notes                                                                                                                                               |
 | ------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -104,7 +109,7 @@ mcp_servers:
       MeetingInsights_CLIENT_SECRET: "os.environ/MeetingInsights_CLIENT_SECRET"
 ```
 
-Anyone who can call the tools through such a shared gateway reads the whole tenant with the organization's API key; see [Configuration](#configuration).
+Anyone who can call the tools through such a shared gateway reads the whole tenant with the organization's API key. To give each LiteLLM user only their own meetings, run the server in [gateway mode](#gateway-mode-litellm) instead (version 0.3.0 or later; the `v0.2.3` links above are local mode only).
 
 **From a clone:** clone the repository. The bundle `dist/index.js` is committed, so no build is needed to run it:
 
@@ -156,6 +161,102 @@ Or add it to a `.mcp.json` file. This example takes the values from the environm
 
 Any other MCP client that runs stdio servers works the same way: run `node /path/to/meeting-insights-mcp/dist/index.js` with the variables set.
 
+## Gateway mode (LiteLLM)
+
+Gateway mode needs version **0.3.0 or later**. It is meant for one server shared by many people behind a LiteLLM proxy: each caller sees only their own meetings.
+
+### How it works
+
+- The server listens for MCP over Streamable HTTP at `POST /mcp` (stateless: a fresh MCP server per request, bound to that request's caller) and answers `GET /healthz` with `ok`. It does not start stdio.
+- LiteLLM's built-in `mcp_jwt_signer` guardrail signs every MCP call with a short-lived RS256 JWT carrying the LiteLLM user's `email`. The server verifies it against LiteLLM's JWKS (RS256 only; `iss` and `aud` must match exactly; `exp` and `nbf` with 60 s clock skew; a non-empty `email` claim). The caller is that email, lower-cased.
+- Every request must also carry the `X-MeetingInsights-Gateway-Secret` header with the gateway secret. The guardrail signs calls to every HTTP MCP server LiteLLM talks to, so another MCP server could replay a caller's token here; LiteLLM sends the secret only to this server, so a replayed token without it is rejected.
+- A missing or wrong secret, a missing, invalid or expired token, or a token without `email` gets HTTP 401 before any tool runs. There is no fallback to full access.
+- The server calls the Meeting Insights API with the same organization API keys as in local mode and enforces the per-user rules itself.
+
+### Access rules
+
+| Tool / resource / prompt                                                                                   | In gateway mode                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_recordings`, `list_recordings_with_insights`                                                         | Served from the caller's endpoints (`/recordings/user/{caller}`, `/recordings/insights/user/{caller}`); other filters apply within that set     |
+| `list_user_recordings`, `list_user_recordings_with_insights`                                               | `upn` must be the caller's own email (case-insensitive), otherwise the tool error "not permitted in gateway mode"                               |
+| `get_recording`, `get_recording_insights`, `get_insight_content`, `get_template_content`, `get_transcript` | Only for a recording the caller owns or attended; insight and template ids must belong to that recording. Anything else is `RESOURCE_NOT_FOUND` |
+| `get_audit_logs`, `get_system_activity_logs`, `get_api_activity_logs`                                      | Not available (not listed; a call is an unknown-tool error)                                                                                     |
+| `check_connection`                                                                                         | Adds `mode: "gateway"` and `caller`; probes the caller's lists and transcript; `extapi/monitor/r` is always `UNTESTED`                          |
+| Resources `meeting-insights://recordings/{id}...`                                                          | Same rules as the matching tools; listing returns the caller's recent recordings                                                                |
+| Prompts                                                                                                    | `audit_review` is not available; the others are unchanged                                                                                       |
+
+A recording that exists but is not the caller's gives the same `RESOURCE_NOT_FOUND` error as one that does not exist, so nothing reveals that another user's meeting exists. As a second line of defence, list results are filtered again: any row the caller neither owns nor attends is dropped (the page's `totalCount` may then exceed the rows returned).
+
+### Gateway settings
+
+Gateway mode reads the six settings from [Configuration](#configuration) (the API keys are required) plus these. A missing or invalid gateway setting stops the server at startup with an error that names the variables (never their values).
+
+| Variable                         | Required | Default   | Notes                                                                                                                |
+| -------------------------------- | -------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `MeetingInsights_MODE`           | no       | `local`   | `local` or `gateway`. Any other value is a configuration error. The Docker image sets `gateway`                      |
+| `MeetingInsights_HTTP_HOST`      | no       | `0.0.0.0` | Address to listen on (every interface by default, for a container)                                                   |
+| `MeetingInsights_HTTP_PORT`      | no       | `8080`    | Port to listen on, 1 to 65535                                                                                        |
+| `MeetingInsights_AUTH_JWKS_URL`  | yes      | –         | LiteLLM's JWKS, an `http://` or `https://` URL without credentials, e.g. `http://litellm:4000/.well-known/jwks.json` |
+| `MeetingInsights_AUTH_ISSUER`    | yes      | –         | Must equal the guardrail's `issuer`                                                                                  |
+| `MeetingInsights_AUTH_AUDIENCE`  | yes      | –         | Must equal the guardrail's `audience`, e.g. `meeting-insights`                                                       |
+| `MeetingInsights_GATEWAY_SECRET` | yes      | –         | At least 32 characters (e.g. `openssl rand -hex 32`); LiteLLM sends the same value in `static_headers`. Never logged |
+
+### Docker
+
+The repository ships a `Dockerfile` (Node 22 Alpine, runs the committed `dist/index.js` as the non-root `node` user, `MeetingInsights_MODE=gateway`, port 8080, a health check on `/healthz`). No setting is baked into the image; pass them at run time:
+
+```sh
+docker build -t meeting-insights-mcp:gateway .
+docker run -d --name meeting-insights --network litellm-net --env-file .env meeting-insights-mcp:gateway
+```
+
+`examples/gateway/` has a Compose file that joins LiteLLM's existing Docker network (`litellm-net`) without publishing a host port, so only LiteLLM reaches the server at `http://meeting-insights:8080/mcp`, and a `.env.example` with placeholders:
+
+```sh
+cd examples/gateway
+cp .env.example .env   # fill in the API keys and a long random secret; never commit .env
+docker compose up -d --build
+```
+
+After you change `.env`, run `docker compose up -d` again: it recreates the container with the new values. `docker restart` does **not** reload a Compose `env_file`; the container keeps the old environment.
+
+### LiteLLM configuration
+
+Merge `examples/gateway/litellm-config.yaml` into the LiteLLM proxy `config.yaml`:
+
+```yaml
+guardrails:
+  - guardrail_name: "mcp-jwt-signer"
+    litellm_params:
+      guardrail: mcp_jwt_signer
+      mode: "pre_mcp_call"
+      default_on: true
+      issuer: "https://litellm.internal"
+      audience: "meeting-insights"
+      ttl_seconds: 300
+
+mcp_servers:
+  meeting_insights:
+    url: "http://meeting-insights:8080/mcp"
+    transport: "http"
+    static_headers:
+      X-MeetingInsights-Gateway-Secret: "os.environ/MEETING_INSIGHTS_GATEWAY_SECRET"
+```
+
+- `issuer` and `audience` must equal `MeetingInsights_AUTH_ISSUER` and `MeetingInsights_AUTH_AUDIENCE`.
+- Set `MEETING_INSIGHTS_GATEWAY_SECRET` in LiteLLM's environment to the same value as `MeetingInsights_GATEWAY_SECRET`. Keep the secret out of `config.yaml` itself.
+- Recreate the LiteLLM container after the change so it loads the new config and environment.
+
+**Each user must call LiteLLM with their own identity:** a virtual key that belongs to a LiteLLM user **with an email**, or their SSO login. The signed email decides which meetings they see. A call with the master key, or with a key whose user has no email, carries no `email` claim and is rejected with 401. Never share one key between people: everyone using it sees that key owner's meetings.
+
+### Limitations
+
+- **Email must equal the Meeting Insights UPN.** The LiteLLM user email is compared with the recording's owner and participant emails as is (case-insensitive); there is no alias mapping. A user whose LiteLLM email differs from their Meeting Insights UPN sees empty lists and "not found". `check_connection` shows the `caller` email, so a mismatch is easy to spot.
+- **Shared-only recordings are not visible.** A user sees recordings they own or attended; recordings only shared with them are not returned.
+- **No log tools.** The audit, system activity and API activity log tools and the `audit_review` prompt read org-wide data and are not available in gateway mode.
+- **`check_connection` shows the configured API and IAM host names** to every caller (never the token or the keys).
+- **TLS is the network's job.** The server speaks plain HTTP. Run it on a private Docker network that only LiteLLM can reach (the Compose example publishes no port), or put a TLS-terminating proxy in front of it.
+
 ## Tools
 
 | Tool                                 | API operation                                 | Required scopes                           |
@@ -176,7 +277,7 @@ Any other MCP client that runs stdio servers works the same way: run `node /path
 
 A few details:
 
-- `check_connection` reports the configured hosts, the token expiry (never the token) and `OK`, `FORBIDDEN`, `ERROR <code>` or `UNTESTED` for each scope. It returns no meeting content.
+- `check_connection` reports the configured hosts, the token expiry (never the token) and `OK`, `FORBIDDEN`, `ERROR <code>` or `UNTESTED` for each scope. It returns no meeting content. In gateway mode it also reports `mode` and `caller`, and `extapi/monitor/r` is always `UNTESTED`.
 - On the `*_with_insights` lists, `from`/`to` filter on insight or transcript creation time, not on meeting start time. Use `list_recordings` or `list_user_recordings` for "meetings last week".
 - `get_transcript` returns speaker-labelled plain text (`[hh:mm:ss] Speaker: text` per speaker turn) by default, or the raw WebVTT with `format: "vtt"`. Consecutive cues of one speaker are merged into one line; a long turn starts a new timestamped line about every minute (or 1000 characters), and a cue with several speakers gives one line per speaker.
 - `get_recording_insights` returns the insight text inline (`contents` on `systemSummaries[]` and the nested `systemMeetingPrep[].systemMeetingPrep[]` entries, `content` on action items, decisions, Q&A, issues and solutions and templates; `systemOutlines[].topics[]` carry titles and times instead). `get_insight_content` and `get_template_content` are needed only when a usable entry's inline text is missing or null.
@@ -243,6 +344,8 @@ The server follows the live API where it differs from the published OpenAPI spec
 - **Corporate proxy.** Node's built-in `fetch` ignores `HTTP_PROXY` and `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set (Node 24 or later). Add it, together with the proxy variables, to the server's environment, for example in the `env` block of a manual `.mcp.json` setup or in the shell environment Claude Code starts from.
 - **`TIMEOUT`.** A request took longer than `MeetingInsights_TIMEOUT_MS` (30 s by default). Narrow the period or the page size, or raise the timeout (an environment variable in both setups; the plugin passes it through from the environment Claude Code runs in).
 - **`RATE_LIMIT_EXCEEDED (HTTP 429)`.** The server retries a 429 up to 3 times, honouring `Retry-After`. When the API asks to wait longer than 30 seconds it does not retry at all, and the error says how long the API asked to wait. Wait that long (or a little, when no wait is named) and narrow the request.
+- **Gateway mode: every MCP call gets HTTP 401.** Check, in this order: LiteLLM sends the same gateway secret (`MEETING_INSIGHTS_GATEWAY_SECRET` in LiteLLM's environment, `MeetingInsights_GATEWAY_SECRET` in the server's); the guardrail's `issuer` and `audience` equal `MeetingInsights_AUTH_ISSUER` and `MeetingInsights_AUTH_AUDIENCE`; the server reaches `MeetingInsights_AUTH_JWKS_URL`; the caller uses a key of a LiteLLM user with an email (not the master key). `MeetingInsights_LOG_LEVEL=debug` logs a short reason for each rejection, never the token. After editing a Compose `.env`, run `docker compose up -d`, not `docker restart`.
+- **Gateway mode: empty lists and "not found".** The caller's LiteLLM email must equal their Meeting Insights UPN; compare `caller` in the `check_connection` output. See [Limitations](#limitations).
 - **An insight or transcript is missing on a fresh meeting.** See [Readiness](#readiness).
 - **More detail.** Set `MeetingInsights_LOG_LEVEL=debug`. Logs go to stderr, with the secret and tokens redacted.
 

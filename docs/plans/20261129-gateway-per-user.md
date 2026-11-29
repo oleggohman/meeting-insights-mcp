@@ -188,10 +188,10 @@
 - [x] secret/PII scan: `trivy fs --scanners secret,misconfig .` and grep `src test examples docs` for real emails, tenant hosts other than the documented SaaS defaults, ids
 
 ### Task 10: [Final] Update documentation
-- [ ] README "Gateway mode (LiteLLM)": how it works, settings table, Docker/compose, LiteLLM config (guardrail + server + secret), access-rules table, limitations (email must equal the Meeting Insights UPN; shared-only recordings hidden; no log tools; `check_connection` shows the host names), security notes (each user needs their own LiteLLM identity, never the master key)
-- [ ] CLAUDE.md: gateway layer; "all gateway access goes through createScopedApi"; security tests required for any new tool or resource
-- [ ] SKILL.md: in gateway mode only the caller's meetings and no log tools are available
-- [ ] move this plan to `docs/plans/completed/`
+- [x] README "Gateway mode (LiteLLM)": how it works, settings table, Docker/compose, LiteLLM config (guardrail + server + secret), access-rules table, limitations (email must equal the Meeting Insights UPN; shared-only recordings hidden; no log tools; `check_connection` shows the host names), security notes (each user needs their own LiteLLM identity, never the master key)
+- [x] CLAUDE.md: gateway layer; "all gateway access goes through createScopedApi"; security tests required for any new tool or resource
+- [x] SKILL.md: in gateway mode only the caller's meetings and no log tools are available
+- [x] move this plan to `docs/plans/completed/` (done by orchestrator)
 
 ## Post-Completion
 *Done together with the user; concrete emails, ids and counts are kept out of the repo*

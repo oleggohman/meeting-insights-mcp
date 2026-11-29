@@ -182,10 +182,10 @@
 - [x] run tests — must pass before task 9
 
 ### Task 9: Verify acceptance criteria
-- [ ] every design anti-goal has a passing test (list test names in the progress log)
-- [ ] local stdio mode: full suite green, plugin `.mcp.json` unchanged, `npx` path still answers `initialize`
-- [ ] run in order and show output: `npm run lint && npm run typecheck && npm run build && npm run check:dist && npm test && npm run coverage` (≥ 85% lines on `src/`)
-- [ ] secret/PII scan: `trivy fs --scanners secret,misconfig .` and grep `src test examples docs` for real emails, tenant hosts other than the documented SaaS defaults, ids
+- [x] every design anti-goal has a passing test (list test names in the progress log); added `test/gateway/acceptance.test.ts` (tool layer over the real HTTP client, fetch mocked); LiteLLM checks (done in post-completion e2e)
+- [x] local stdio mode: full suite green, plugin `.mcp.json` unchanged, `npx` path still answers `initialize`
+- [x] run in order and show output: `npm run lint && npm run typecheck && npm run build && npm run check:dist && npm test && npm run coverage` (≥ 85% lines on `src/`)
+- [x] secret/PII scan: `trivy fs --scanners secret,misconfig .` and grep `src test examples docs` for real emails, tenant hosts other than the documented SaaS defaults, ids
 
 ### Task 10: [Final] Update documentation
 - [ ] README "Gateway mode (LiteLLM)": how it works, settings table, Docker/compose, LiteLLM config (guardrail + server + secret), access-rules table, limitations (email must equal the Meeting Insights UPN; shared-only recordings hidden; no log tools; `check_connection` shows the host names), security notes (each user needs their own LiteLLM identity, never the master key)

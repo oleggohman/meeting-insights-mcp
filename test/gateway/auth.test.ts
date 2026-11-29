@@ -266,6 +266,7 @@ describe("createCallerVerifier", () => {
       ["trailing line separator", "mike@example.com\u2028"],
       ["trailing newline", "mike@example.com\n"],
       ["leading tab", "\tmike@example.com"],
+      ["variation selector (U+FE0F)", "mike\uFE0F@example.com"],
       ["whitespace other than spaces only", "\t\n"],
       ["decomposed (NFD) letter", "jo\u0308rg@example.com"],
       ["no @", "mike"],

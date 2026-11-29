@@ -29170,7 +29170,7 @@ function normalizeHost(raw) {
   if (host.endsWith("/")) host = host.slice(0, -1);
   return FQDN_RE.test(host) ? host : void 0;
 }
-var EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+$/u;
+var EMAIL_RE = /^[^\s@\p{C}\p{Default_Ignorable_Code_Point}]+@[^\s@\p{C}\p{Default_Ignorable_Code_Point}]+$/u;
 var MAX_EMAIL_LENGTH = 320;
 function stripSpaces(raw) {
   let start = 0;

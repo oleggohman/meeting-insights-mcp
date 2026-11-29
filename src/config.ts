@@ -83,9 +83,11 @@ export function normalizeHost(raw: string): string | undefined {
   return FQDN_RE.test(host) ? host : undefined;
 }
 
-// Exactly one "@" with a non-empty local part and domain; no whitespace and no control, format,
-// unassigned or private-use character (Unicode category C, e.g. U+FEFF or U+200B).
-const EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+$/u;
+// Exactly one "@" with a non-empty local part and domain; no whitespace, no control, format,
+// unassigned or private-use character (Unicode category C, e.g. U+FEFF or U+200B) and no other
+// invisible (default-ignorable) code point, e.g. a variation selector or a filler.
+const EMAIL_RE =
+  /^[^\s@\p{C}\p{Default_Ignorable_Code_Point}]+@[^\s@\p{C}\p{Default_Ignorable_Code_Point}]+$/u;
 
 /** Longest email address accepted (RFC 3696 erratum: 64 + "@" + 255). */
 const MAX_EMAIL_LENGTH = 320;

@@ -515,6 +515,10 @@ describe("canonicalEmail", () => {
     ["leading tab", "\tmike@example.com"],
     ["zero width space", "mi\u200Bke@example.com"],
     ["NUL", "mike\u0000@example.com"],
+    // Invisible but not category C: default-ignorable code points.
+    ["variation selector (U+FE0F)", "mike\uFE0F@example.com"],
+    ["combining grapheme joiner (U+034F)", "mi\u034Fke@example.com"],
+    ["Hangul filler (U+115F)", "mike@exa\u115Fmple.com"],
     ["decomposed (NFD) letter", "jo\u0308rg@example.com"],
     ["fullwidth letter", "\uFF4Dike@example.com"],
     // "T" + combining diaeresis is NFKC-stable, but its ASCII-folded form is not.

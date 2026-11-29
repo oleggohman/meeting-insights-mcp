@@ -90,7 +90,7 @@ Version 0.2.0 takes its settings from the plugin settings. The plugin no longer 
 **Without cloning:** run a tagged release straight from GitHub with `npx` (Node 20 or later; set the variables below in the server's environment):
 
 ```sh
-npx -y github:oleggohman/meeting-insights-mcp#v0.2.3
+npx -y github:oleggohman/meeting-insights-mcp#v0.3.0
 ```
 
 For example, as a stdio MCP server in a LiteLLM proxy `config.yaml` (server names must not contain hyphens). npm 12, which the LiteLLM image ships, refuses `github:` and URL packages by default and the image has no `git`, so point `npx` at the release tarball and allow remote fetches for this command only:
@@ -103,13 +103,13 @@ mcp_servers:
     args:
       - "-y"
       - "--allow-remote=all"
-      - "https://github.com/oleggohman/meeting-insights-mcp/archive/refs/tags/v0.2.3.tar.gz"
+      - "https://github.com/oleggohman/meeting-insights-mcp/archive/refs/tags/v0.3.0.tar.gz"
     env:
       MeetingInsights_CLIENT_ID: "os.environ/MeetingInsights_CLIENT_ID"
       MeetingInsights_CLIENT_SECRET: "os.environ/MeetingInsights_CLIENT_SECRET"
 ```
 
-Anyone who can call the tools through such a shared gateway reads the whole tenant with the organization's API key. To give each LiteLLM user only their own meetings, run the server in [gateway mode](#gateway-mode-litellm) instead (version 0.3.0 or later; the `v0.2.3` links above are local mode only).
+Anyone who can call the tools through such a shared gateway reads the whole tenant with the organization's API key. To give each LiteLLM user only their own meetings, run the server in [gateway mode](#gateway-mode-litellm) instead (the stdio entry above is local mode).
 
 **From a clone:** clone the repository. The bundle `dist/index.js` is committed, so no build is needed to run it:
 

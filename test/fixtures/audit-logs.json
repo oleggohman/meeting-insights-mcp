@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "requestDateTime": "2026-08-12T10:52:53.3030000Z",
+      "user": {
+        "upn": "qa.user@example.com",
+        "displayName": "QA User"
+      },
+      "activity": "Login",
+      "description": "",
+      "item": "Meeting Page"
+    }
+  ],
+  "page": 1,
+  "pageSize": 10,
+  "nextPage": "https://api.example.com/api/integration/v1/auditLogs?from=2026-08-01T00%3A00%3A00Z&page=2&pageSize=10",
+  "previousPage": null,
+  "pagesCount": 92,
+  "totalCount": 911
+}

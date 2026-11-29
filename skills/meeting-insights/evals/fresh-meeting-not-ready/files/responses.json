@@ -1,0 +1,60 @@
+{
+  "note": "Simulated meeting-insights MCP tool results. All data is fictional.",
+  "list_recordings": {
+    "pageRecord": {
+      "page": 0,
+      "pageSize": 10,
+      "pagesCount": 1,
+      "totalCount": 1,
+      "nextPage": null
+    },
+    "recordings": [
+      {
+        "id": "rec-777",
+        "subject": "Client call - Example Corp",
+        "startTime": "2026-11-28T14:00:00Z",
+        "content": {
+          "transcriptionInfo": [
+            {
+              "vttFiles": {
+                "status": "InProgress"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "get_recording_insights(rec-777)": {
+    "id": "rec-777",
+    "subject": "Client call - Example Corp",
+    "systemSummaries": [
+      {
+        "id": "sum-7",
+        "summaryType": "Bullets",
+        "recapStatus": "WaitingForTranscription",
+        "contentRef": null,
+        "contents": null
+      }
+    ],
+    "systemQuestionsAndAnswers": [
+      {
+        "id": "qa-7",
+        "recapStatus": "Init",
+        "contentRef": null,
+        "content": null
+      }
+    ],
+    "systemActionItems": [],
+    "systemDecisions": [],
+    "content": {
+      "transcriptionInfo": [
+        {
+          "vttFiles": {
+            "status": "InProgress"
+          }
+        }
+      ]
+    }
+  }
+}

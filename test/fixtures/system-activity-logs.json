@@ -1,0 +1,17 @@
+{
+  "data": [
+    {
+      "id": "sal_0001",
+      "timeStamp": "2026-06-17T09:15:42Z",
+      "logType": "Info",
+      "systemActivityType": "License",
+      "description": null
+    }
+  ],
+  "page": 1,
+  "pageSize": 10,
+  "nextPage": "https://api.example.com/api/integration/v1/systemActivityLogs?page=2&pageSize=10",
+  "previousPage": null,
+  "pagesCount": 32,
+  "totalCount": 319
+}

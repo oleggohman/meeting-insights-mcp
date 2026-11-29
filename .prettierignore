@@ -1,0 +1,3 @@
+# Generated bundle: must stay byte-identical to the esbuild output (npm run check:dist).
+dist/
+coverage/

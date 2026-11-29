@@ -1,0 +1,319 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { MeetingInsightsError } from "../../src/api/errors.js";
+import type { RecordingsPage } from "../../src/api/types.js";
+import { loadConfig, type Config } from "../../src/config.js";
+import type { MeetingInsightsApi, ServerDeps } from "../../src/server.js";
+import { connect, memoryLogger, resultText } from "../helpers.js";
+
+const LIST_PAGE = JSON.parse(
+  readFileSync(new URL("../fixtures/recordings-list.json", import.meta.url), "utf8"),
+) as RecordingsPage;
+
+const METADATA = "extapi/metadata/r";
+const INSIGHTS = "extapi/insights/r";
+
+function validConfig(): Config {
+  const result = loadConfig({
+    MeetingInsights_CLIENT_ID: "client-id",
+    MeetingInsights_CLIENT_SECRET: "client-secret",
+    MeetingInsights_HOST: "api.example.com",
+  });
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  return result.config;
+}
+
+/** A page of `count` synthetic recordings, numbered from `page * size`. */
+function page(pageNo: number, count: number, pagesCount: number): RecordingsPage {
+  const isLast = pageNo + 1 >= pagesCount;
+  return {
+    pageRecord: {
+      page: pageNo,
+      pageSize: 100,
+      nextPage: isLast ? null : `https://api.example.com/next?page=${pageNo + 1}`,
+      previousPage: null,
+      pagesCount,
+      totalCount: pagesCount * 100,
+    },
+    recordings: Array.from({ length: count }, (_, i) => ({ id: `r${pageNo * 100 + i}` })),
+  };
+}
+
+function fakeApi() {
+  const list = () => vi.fn(async (..._args: unknown[]) => LIST_PAGE);
+  const api = {
+    listRecordings: list(),
+    listUserRecordings: list(),
+    listRecordingsWithInsights: list(),
+    listUserRecordingsWithInsights: list(),
+  };
+  return api;
+}
+
+function deps(api: ReturnType<typeof fakeApi>): ServerDeps {
+  return {
+    config: { ok: true, config: validConfig() },
+    api: api as unknown as MeetingInsightsApi,
+    tokens: { getToken: async () => "token", status: () => ({ hasToken: true }) } as never,
+    logger: memoryLogger(),
+  };
+}
+
+async function call(api: ReturnType<typeof fakeApi>, name: string, args: Record<string, unknown>) {
+  const { client, close } = await connect(deps(api));
+  const result = await client.callTool({ name, arguments: args });
+  await close();
+  return result;
+}
+
+const TOOLS = [
+  { name: "list_recordings", method: "listRecordings", user: false, scopes: [METADATA] },
+  { name: "list_user_recordings", method: "listUserRecordings", user: true, scopes: [METADATA] },
+  {
+    name: "list_recordings_with_insights",
+    method: "listRecordingsWithInsights",
+    user: false,
+    scopes: [METADATA, INSIGHTS],
+  },
+  {
+    name: "list_user_recordings_with_insights",
+    method: "listUserRecordingsWithInsights",
+    user: true,
+    scopes: [METADATA, INSIGHTS],
+  },
+] as const;
+
+const baseArgs = (user: boolean) => (user ? { upn: "user.one@example.com" } : {});
+
+describe("recording list tools: listing", () => {
+  it("lists the four tools with read-only annotations and their exact scopes", async () => {
+    const { client, close } = await connect(deps(fakeApi()));
+    const { tools } = await client.listTools();
+    await close();
+    for (const spec of TOOLS) {
+      const tool = tools.find((t) => t.name === spec.name);
+      expect(tool, spec.name).toBeDefined();
+      expect(tool!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+      const description = tool!.description!;
+      for (const scope of spec.scopes) expect(description).toContain(scope);
+      if (spec.scopes.length === 1) expect(description).not.toContain(INSIGHTS);
+      if (spec.name.endsWith("_with_insights")) {
+        expect(description).toMatch(/transcript\/insight creation time, not meeting start/);
+      }
+      const props = (tool!.inputSchema as { properties: Record<string, unknown> }).properties;
+      expect(Object.keys(props)).toEqual(
+        expect.arrayContaining(["from", "to", "limit", "page", "allPages", "maxItems"]),
+      );
+      if (spec.user) {
+        expect(tool!.inputSchema.required).toContain("upn");
+      }
+      // The API's default window is documented where the model reads it.
+      expect(description).toMatch(/Without `from`\/`to` the API returns the last 7 days/);
+      const described = props as Record<string, { description?: string }>;
+      expect(described.from!.description).toMatch(/API default: 7 days before `to`/);
+      expect(described.to!.description).toMatch(/API default: now/);
+    }
+  });
+});
+
+describe.each(TOOLS)("$name", (spec) => {
+  it("calls the right client method and returns the page as JSON", async () => {
+    const api = fakeApi();
+    const filters = {
+      from: "2026-06-01T00:00:00Z",
+      to: "2026-06-30T23:59:59+02:00",
+      ownersUpns: ["a@example.com", "b@example.com"],
+      participants: ["c@example.com"],
+      sharedExternalOnly: false,
+      sharedWithOrgOnly: true,
+      includeFailed: true,
+      meetingStatus: "ready",
+      systemMeetingId: "sys-1",
+      withContent: true,
+      limit: 5,
+      page: 2,
+      sortBy: "subject",
+      sortDirection: -1,
+    };
+    const result = await call(api, spec.name, { ...baseArgs(spec.user), ...filters });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toBeUndefined();
+    expect(JSON.parse(resultText(result))).toEqual(LIST_PAGE);
+
+    for (const other of TOOLS) {
+      expect(api[other.method]).toHaveBeenCalledTimes(other.method === spec.method ? 1 : 0);
+    }
+    const expected = spec.user ? ["user.one@example.com", filters] : [filters];
+    expect(api[spec.method]).toHaveBeenCalledWith(...expected);
+  });
+
+  it("passes no filters it was not given", async () => {
+    const api = fakeApi();
+    await call(api, spec.name, baseArgs(spec.user));
+    const expected = spec.user ? ["user.one@example.com", {}] : [{}];
+    expect(api[spec.method]).toHaveBeenCalledWith(...expected);
+  });
+
+  it.each([
+    ["limit: 0", { limit: 0 }],
+    ["limit: 1.5", { limit: 1.5 }],
+    ["page: -1", { page: -1 }],
+    ["bad meetingStatus", { meetingStatus: "done" }],
+    ["bad sortBy", { sortBy: "endTime" }],
+    ["bad sortDirection", { sortDirection: 0 }],
+    ["date without offset", { from: "2026-06-01T00:00:00" }],
+    ["not a date", { to: "yesterday" }],
+    ["maxItems: 0", { maxItems: 0 }],
+    ["maxItems: 1001", { maxItems: 1001 }],
+  ])("rejects %s without calling the API", async (_label, bad) => {
+    const api = fakeApi();
+    const result = await call(api, spec.name, { ...baseArgs(spec.user), ...bad });
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(/invalid/i);
+    expect(api[spec.method]).not.toHaveBeenCalled();
+  });
+
+  it("accepts a large limit (the spec sets no maximum)", async () => {
+    const api = fakeApi();
+    const result = await call(api, spec.name, { ...baseArgs(spec.user), limit: 5000 });
+    expect(result.isError).toBeFalsy();
+  });
+
+  it("walks pages of 100 from page 0 with allPages and reports truncated", async () => {
+    const api = fakeApi();
+    api[spec.method].mockImplementation(async (...args: unknown[]) => {
+      const filters = args[args.length - 1] as { page: number };
+      return page(filters.page, 100, 5);
+    });
+    const result = await call(api, spec.name, {
+      ...baseArgs(spec.user),
+      allPages: true,
+      maxItems: 250,
+      limit: 7,
+      sortBy: "startTime",
+    });
+    expect(result.isError).toBeFalsy();
+    const body = JSON.parse(resultText(result)) as {
+      recordings: Array<{ id: string }>;
+      pagesFetched: number;
+      truncated: boolean;
+    };
+    expect(body.recordings).toHaveLength(250);
+    expect(body.recordings[0]!.id).toBe("r0");
+    expect(body.pagesFetched).toBe(3);
+    expect(body.truncated).toBe(true);
+    const calls = api[spec.method].mock.calls.map((c) => c[c.length - 1]);
+    expect(calls).toEqual([0, 1, 2].map((p) => ({ sortBy: "startTime", limit: 100, page: p })));
+    if (spec.user) {
+      for (const c of api[spec.method].mock.calls) expect(c[0]).toBe("user.one@example.com");
+    }
+  });
+
+  it("uses an explicit page as the start page and stops at the last page", async () => {
+    const api = fakeApi();
+    api[spec.method].mockImplementation(async (...args: unknown[]) => {
+      const filters = args[args.length - 1] as { page: number };
+      return page(filters.page, filters.page === 3 ? 40 : 100, 4);
+    });
+    const result = await call(api, spec.name, {
+      ...baseArgs(spec.user),
+      allPages: true,
+      page: 2,
+    });
+    const body = JSON.parse(resultText(result)) as {
+      recordings: unknown[];
+      pagesFetched: number;
+      truncated: boolean;
+    };
+    expect(body.recordings).toHaveLength(100);
+    expect(body.pagesFetched).toBe(1);
+    expect(body.truncated).toBe(true);
+
+    const all = await call(api, spec.name, {
+      ...baseArgs(spec.user),
+      allPages: true,
+      page: 2,
+      maxItems: 1000,
+    });
+    const allBody = JSON.parse(resultText(all)) as typeof body;
+    expect(allBody.recordings).toHaveLength(140);
+    expect(allBody.pagesFetched).toBe(2);
+    expect(allBody.truncated).toBe(false);
+  });
+
+  it("maps an API 403 to isError with code, request_id and the needed scopes", async () => {
+    const api = fakeApi();
+    api[spec.method].mockRejectedValue(
+      new MeetingInsightsError({
+        code: "INSUFFICIENT_PERMISSIONS",
+        status: 403,
+        description: "Scope missing",
+        requestId: "req-123",
+      }),
+    );
+    const result = await call(api, spec.name, baseArgs(spec.user));
+    expect(result.isError).toBe(true);
+    const text = resultText(result);
+    expect(text).toContain("INSUFFICIENT_PERMISSIONS (HTTP 403)");
+    expect(text).toContain("request_id: req-123");
+    expect(text).toContain(`Required scopes: ${spec.scopes.join(", ")}`);
+  });
+
+  it("maps an API error raised mid-walk with allPages", async () => {
+    const api = fakeApi();
+    api[spec.method]
+      .mockResolvedValueOnce(page(0, 100, 3))
+      .mockRejectedValueOnce(
+        new MeetingInsightsError({ code: "INTERNAL_SERVER_ERROR", status: 500, description: "x" }),
+      );
+    const result = await call(api, spec.name, {
+      ...baseArgs(spec.user),
+      allPages: true,
+      maxItems: 1000,
+    });
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("INTERNAL_SERVER_ERROR (HTTP 500)");
+  });
+});
+
+describe("unknown arguments", () => {
+  it.each(TOOLS)("$name rejects the log tools' pageSize instead of dropping it", async (spec) => {
+    const api = fakeApi();
+    const { client, close } = await connect(deps(api));
+    const result = await client.callTool({
+      name: spec.name,
+      arguments: { ...(spec.user ? { upn: "user@example.com" } : {}), pageSize: 5 },
+    });
+    await close();
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("pageSize");
+    for (const method of Object.values(api)) expect(method).not.toHaveBeenCalled();
+  });
+});
+
+describe("user list tools: upn", () => {
+  it.each(["list_user_recordings", "list_user_recordings_with_insights"])(
+    "%s rejects a missing or empty upn",
+    async (name) => {
+      const api = fakeApi();
+      for (const args of [{}, { upn: "" }, { upn: "   " }]) {
+        const result = await call(api, name, args);
+        expect(result.isError).toBe(true);
+      }
+      expect(api.listUserRecordings).not.toHaveBeenCalled();
+      expect(api.listUserRecordingsWithInsights).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("missing config", () => {
+  it("returns the config error from every list tool", async () => {
+    const { client, close } = await connect({ config: loadConfig({}), logger: memoryLogger() });
+    for (const spec of TOOLS) {
+      const result = await client.callTool({ name: spec.name, arguments: baseArgs(spec.user) });
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toMatch(/configuration error/i);
+    }
+    await close();
+  });
+});

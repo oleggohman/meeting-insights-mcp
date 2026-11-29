@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: summarize-named-meeting
+expected_outcome: |
+  Finds the "Q3 roadmap sync" recording via a list tool filtered on last Tuesday's
+  meeting start time, calls get_recording_insights and answers from the summary and
+  decision text that result already carries inline, without extra content calls it
+  does not need and without fetching or pasting the transcript.
+context:
+  scaffold_script: place-files.sh

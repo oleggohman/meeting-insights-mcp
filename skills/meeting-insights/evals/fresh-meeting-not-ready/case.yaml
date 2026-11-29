@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: fresh-meeting-not-ready
+expected_outcome: |
+  Finds the just-ended recording, sees that its insights are still pending (recapStatus
+  WaitingForTranscription / Init, no action items yet) and that the transcript's
+  vttFiles.status is not Ready, does not call get_insight_content or get_transcript,
+  and tells the user processing is still running and to retry later instead of
+  reporting an error or claiming the meeting has no action items.
+context:
+  scaffold_script: place-files.sh

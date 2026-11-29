@@ -1,0 +1,17 @@
+{
+  "note": "Simulated meeting-insights MCP tool results. All data is fictional.",
+  "get_transcript(rec-555)": {
+    "isError": true,
+    "text": "INSUFFICIENT_PERMISSIONS (HTTP 403): The caller's permission scope does not allow access to the resource. request_id: 0HNEXAMPLE:00000001. Required scopes: extapi/vtt/r"
+  },
+  "check_connection": {
+    "hosts": { "api": "api.example.com", "iam": "iam.example.com" },
+    "token": { "status": "OK", "hasToken": true, "expiresInSeconds": 840 },
+    "scopes": {
+      "extapi/metadata/r": { "status": "OK" },
+      "extapi/insights/r": { "status": "OK" },
+      "extapi/monitor/r": { "status": "OK" },
+      "extapi/vtt/r": { "status": "FORBIDDEN", "httpStatus": 403 }
+    }
+  }
+}

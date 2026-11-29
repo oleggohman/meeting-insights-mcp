@@ -1,0 +1,4546 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "Meeting Insights Integration API",
+  "version": "v1",
+  "description": "RESTful interface for discovering and retrieving Meeting Insights data while bypassing the Meeting Insights UI:\n\n* Recorded meetings of all users or of specific users\n* Insights and transcriptions of these meetings\n* Related audit trail, system activity logs, and API activity logs\n\n**Typical use cases:** enriching CRM systems with meeting summaries and action items, feeding analytics platforms with meeting metadata and insights, automating workflows based on meeting outcomes, and supporting compliance and audit requirements.\n\nRelated documentation: [Administrator's Manual](https://techdocs.audiocodes.com/meeting-insights/admin-nexgen) \u00b7 [User's Manual](https://techdocs.audiocodes.com/meeting-insights/user-manual-nexgen/)\n\n## Base URL\nAll requests except token requests: `https://{host FQDN}/api/integration/v1/{endpoint}` (e.g. `https://insights.contoso.com/api/integration/v1/recordings`).\nToken requests go to the IAM host: `https://{IAM host}/auth/api/v2/token`.\nThis specification covers calling the API directly on a Meeting Insights host, not through an OVOC proxy.\n\n## Authentication\nAll endpoints except the Token endpoint are protected and require:\n1. A valid **Bearer token**, obtained by posting a client ID and client secret to `/auth/api/v2/token`.\n2. The **permission scope** required by the endpoint.\n\nCreate an API application with the required permission scopes on the **API Configuration** page of the Meeting Insights UI to get a client ID and secret.\n\nSend the token on every request: `Authorization: Bearer {access_token}`. Tokens are valid for **15 minutes** (`expires_in: 900`). Request a new token proactively after about 13 minutes. If a call returns 401, request a new token.\n\n| Permission scope (UI) | Scope ID | Used by |\n|---|---|---|\n| Monitoring Permissions > Audit Trail and Activity Logs | `extapi/monitor/r` | apiActivityLogs, auditLogs, systemActivityLogs |\n| Recording Permissions > List recordings and recording metadata | `extapi/metadata/r` | recordings lists, recordings/{id}, recordings/{id}/insights |\n| Recording Permissions > Get recordings insights and textual artifacts | `extapi/insights/r` | recordings/insights lists, recordings/{id}/insights, insight and template content |\n| Recording Permissions > Get recording transcript | `extapi/vtt/r` | recordings/{id}/transcript |\n\n## Pagination\nList endpoints accept paging query parameters and return pagination details (current page, page size, total pages, total elements, next/previous page links).\n* **API Activity Logs** and **System Activity Logs**: page numbering starts at **1**; page size is set with `pageSize` (max 100). `page=0` returns INVALID_REQUEST.\n* **Audit Logs** and **Recordings** lists: page numbering starts at **0**; page size is set with `limit`.\n\nTo get the previous or next page, call the URL in `nextPage` / `previousPage` as a separate request with a valid Bearer token.\n\n## Responses\nResponses are always JSON (except the VTT transcript). A request with no matches returns **200 with an empty array**. To check whether a resource exists, rely on the array length rather than the HTTP status.\n\nEvery error returns the matching HTTP status and an `ErrorResponse` body:\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| INVALID_REQUEST | 400 | Malformed request: invalid parameters, filter, or body. |\n| INVALID_CLIENT_CREDENTIALS | 401 | Credentials or token invalid, for a different tenant, or expired. |\n| INSUFFICIENT_PERMISSIONS | 403 | The caller's permission scope does not allow access to the resource. |\n| RESOURCE_NOT_FOUND | 404 | The requested resource does not exist. |\n| RATE_LIMIT_EXCEEDED | 429 | Throttling triggered; retry after backoff. |\n| INTERNAL_SERVER_ERROR | 500 | Server-side error. |\n\nQuote the `request_id` when contacting Support. The Token endpoint uses the OAuth 2.0 error shape (`TokenErrorResponse`) instead.\n\n## End-to-end example: one week of recordings, insights and transcripts for a user\n1. `POST /auth/api/v2/token` with `client_id`, `client_secret`, `grant_type=client_credentials` and read `access_token`.\n2. `GET /api/integration/v1/recordings/insights/user/{upn}?from=2026-06-10T00:00:00Z&to=2026-06-17T23:59:59Z&sortBy=startTime&sortDirection=-1&page=0&limit=100`. Follow `pageRecord.nextPage` until it is empty, then collect every `recordings[].id`.\n3. For each id:\n   * `GET /recordings/{id}/insights`. If any `recapStatus` is not `Ready`, queue the recording for a retry.\n   * If `content.transcriptionInfo[].vttFiles.status == \"Ready\"`, `GET /recordings/{id}/transcript` (`Accept: text/vtt`). Otherwise queue it for a retry.\n4. Wait (for example 5 minutes) and retry the queued items. On 429 (RATE_LIMIT_EXCEEDED), back off and retry up to 3 times. If 429 keeps occurring, narrow the time range.\n"
+ },
+ "servers": [
+  {
+   "url": "https://{host}",
+   "description": "Meeting Insights host",
+   "variables": {
+    "host": {
+     "default": "insights.contoso.com",
+     "description": "FQDN of your Meeting Insights host"
+    }
+   }
+  }
+ ],
+ "security": [
+  {
+   "Bearer": []
+  }
+ ],
+ "tags": [
+  {
+   "name": "Authentication",
+   "description": "Obtain access tokens."
+  },
+  {
+   "name": "Monitoring",
+   "description": "API activity, audit trail, and system activity logs for monitoring third-party integrations and for compliance tooling."
+  },
+  {
+   "name": "Recordings",
+   "description": "Meeting details, filterable lists of recordings, transcripts, and recording insights."
+  }
+ ],
+ "paths": {
+  "/auth/api/v2/token": {
+   "post": {
+    "tags": [
+     "Authentication"
+    ],
+    "operationId": "getAccessToken",
+    "summary": "Get access token for authentication",
+    "description": "Authenticates an integration application and returns a short-lived access token. Send the token on every other request in the `Authorization: Bearer <access_token>` header.\n\nTokens expire after 15 minutes. Request a new token before expiry. Store client credentials securely and never embed them in client-side code.\n\n**Authorization:** not required. This endpoint issues tokens.\n\nThis request goes to the **IAM host**, not the Meeting Insights host.",
+    "servers": [
+     {
+      "url": "https://{iamHost}",
+      "description": "IAM host",
+      "variables": {
+       "iamHost": {
+        "default": "iam.contoso.com",
+        "description": "FQDN of your IAM host"
+       }
+      }
+     }
+    ],
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "$ref": "#/components/schemas/LoginRequest"
+       },
+       "example": {
+        "client_id": "8f14e45f-ceea-4d1a-9e3a-1b2c3d4e5f60",
+        "client_secret": "********************************",
+        "grant_type": "client_credentials"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        },
+        "example": {
+         "token_type": "Bearer",
+         "id_token": "string",
+         "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+         "refresh_token": null,
+         "provider_id_token": null,
+         "expires_in": 900,
+         "sso_code": null,
+         "messages": [],
+         "status": "Success"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Bad Request: `INVALID_REQUEST`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TokenErrorResponse"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Unauthorized: `INVALID_CLIENT_CREDENTIALS`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TokenErrorResponse"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Too Many Requests: `RATE_LIMIT_EXCEEDED`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TokenErrorResponse"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Server Error: `INTERNAL_SERVER_ERROR`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TokenErrorResponse"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/integration/v1/apiActivityLogs": {
+   "get": {
+    "tags": [
+     "Monitoring"
+    ],
+    "parameters": [
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only logs of events that occurred on or after this timestamp (ISO 8601).",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only logs of events that occurred on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "action",
+      "in": "query",
+      "description": "HTTP method of the action performed.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "get",
+        "post",
+        "put",
+        "delete",
+        "patch",
+        "head",
+        "options",
+        "connect",
+        "trace"
+       ]
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **1** (page=2 returns the second page). page=0 returns INVALID_REQUEST.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "default": 1
+      }
+     },
+     {
+      "name": "pageSize",
+      "in": "query",
+      "description": "Number of records per page (max 100).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 10
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "description": "Sort field, optionally followed by ` desc` for descending order (ascending otherwise). Sort keys: `requestDateTime` (timestamp of the event), `responseTime` (server-side processing duration), `action` (HTTP method).",
+      "schema": {
+       "type": "string",
+       "default": "requestDateTime desc"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ApiActivityLogsResponse"
+        },
+        "example": {
+         "data": [
+          {
+           "id": "string",
+           "timeStamp": "2026-06-17T09:15:42Z",
+           "action": "Get",
+           "request": "GET /api/integration/v1/recordings",
+           "applicationId": "rworxdkmx06TwVL+59JV4Q==",
+           "applicationName": "rworxdkmx06TwVL+59JV4Q==",
+           "responseTime": 0,
+           "errorDetails": null
+          }
+         ],
+         "page": 1,
+         "pageSize": 50,
+         "nextPage": "string",
+         "previousPage": null,
+         "pagesCount": 301,
+         "totalCount": 30075
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getApiActivityLogs",
+    "summary": "Get API activity logs",
+    "description": "Paged list of integration API activity log entries. Each entry captures one inbound API call: HTTP method, request line, calling application, server-side response time, and error details (if any). Use it to monitor API traffic, build usage dashboards, or troubleshoot failing integrations.\n\nExample: `?from=2026-05-01T00:00:00Z&pageSize=50&sort=requestDateTime desc`\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/monitor/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/monitor/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/auditLogs": {
+   "get": {
+    "tags": [
+     "Monitoring"
+    ],
+    "summary": "Get audit logs",
+    "parameters": [
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only logs of events that occurred on or after this timestamp (ISO 8601). Required.",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only logs of events that occurred on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "userUpns",
+      "in": "query",
+      "description": "Filter by one or more user UPNs (repeat the parameter for several values).",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "item",
+      "in": "query",
+      "description": "Filter by the item on which the activity was performed (see the AuditItem enum).",
+      "schema": {
+       "type": "string",
+       "default": ""
+      }
+     },
+     {
+      "name": "activity",
+      "in": "query",
+      "description": "Filter by audit action performed: Login, Logout, Add, Modify, View, Delete, Export, Play, SendMail, Disabled, Access, Upload, Download, Publish, Suspend, UnSuspend (see the AuditActivity enum for the full list).",
+      "schema": {
+       "type": "string",
+       "default": ""
+      }
+     },
+     {
+      "name": "description",
+      "in": "query",
+      "description": "Filter by text contained in the human-readable description of the log.",
+      "schema": {
+       "type": "string",
+       "default": ""
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Maximum number of items per page. Default: 100.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "default": 100,
+       "minimum": 1
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **0** (page=2 returns the third page).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "default": 0,
+       "minimum": 0
+      }
+     },
+     {
+      "name": "sortDirection",
+      "in": "query",
+      "description": "Either 1 (ascending) or -1 (descending). Default: -1.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "default": -1,
+       "enum": [
+        1,
+        -1
+       ]
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "description": "Field to sort by. Sort keys: `timeStamp` (timestamp of the event), `name` (user name/UPN), `item` (type of resource), `action` (audit action). The documentation lists timeStamp as the default. The service default is `Time`.",
+      "schema": {
+       "type": "string",
+       "default": "Time"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.AuditLogsResponseDto"
+        },
+        "example": {
+         "userActivityLogs": [
+          {
+           "requestDateTime": "2026-08-12T10:52:53.3030000Z",
+           "user": {
+            "upn": "QA_NG_1@ai-logix.net",
+            "displayName": "QA_NG_1"
+           },
+           "activity": "Login",
+           "description": "",
+           "item": "Meeting Page"
+          }
+         ],
+         "pageRecord": {
+          "page": 0,
+          "pageSize": 100,
+          "nextPage": "https://mitest.ai-logix.net/api/integration/v1/auditLogs?...&page=1",
+          "previousPage": null,
+          "pagesCount": 92,
+          "totalCount": 9111
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getAuditLogs",
+    "description": "Paged list of audit log entries describing configuration and data-access events (logins, additions, modifications, views, deletions, exports, playback, and more user actions on tenant resources). Each entry captures the acting user, the action, and a human-readable description. Use it for compliance reporting and security investigations.\n\nExamples:\n* `?from=2026-05-01T00:00:00Z&to=2026-05-14T00:00:00Z&limit=100`\n* `?from=2026-05-01T00:00:00Z&userUpns=user1@example.com&activity=login`\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/monitor/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/monitor/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/systemActivityLogs": {
+   "get": {
+    "tags": [
+     "Monitoring"
+    ],
+    "parameters": [
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only logs of events that occurred on or after this timestamp (ISO 8601).",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "required": true
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only logs of events that occurred on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "logType",
+      "in": "query",
+      "description": "Filter by the severity / category of the log.",
+      "schema": {
+       "$ref": "#/components/schemas/LogType"
+      }
+     },
+     {
+      "name": "activityType",
+      "in": "query",
+      "description": "Filter by the subsystem that raised the log.",
+      "schema": {
+       "$ref": "#/components/schemas/SystemActivityType"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **1**. page=0 returns INVALID_REQUEST.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "default": 1
+      }
+     },
+     {
+      "name": "pageSize",
+      "in": "query",
+      "description": "Number of records per page (max 100).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 10
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "description": "Sort field, optionally followed by ` desc` for descending order. Sort keys: `activityDateTime`, `logType`, `systemActivityType`.",
+      "schema": {
+       "type": "string",
+       "default": "activityDateTime desc"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SystemActivityLogsResponse"
+        },
+        "example": {
+         "data": [
+          {
+           "id": "string",
+           "timeStamp": "2026-06-17T09:15:42Z",
+           "logType": "Info",
+           "systemActivityType": "License",
+           "description": null
+          }
+         ],
+         "page": 1,
+         "pageSize": 10,
+         "nextPage": "https://mitest.ai-logix.net/api/integration/v1/systemActivityLogs?page=2&pageSize=10",
+         "previousPage": null,
+         "pagesCount": 32,
+         "totalCount": 319
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "429": {
+      "$ref": "#/components/responses/RATE_LIMIT_EXCEEDED"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getSystemActivityLogs",
+    "summary": "Get system activity logs",
+    "description": "Paged list of system activity log entries: informational events, alarms, warnings, and errors raised by platform subsystems such as licensing, storage, AI processing, and Azure AD connectivity and synchronization. Use it for operational health monitoring and alerting.\n\nExamples:\n* `?from=2026-05-01T00:00:00Z&pageSize=50&page=1`\n* `?from=2026-05-01T00:00:00Z&logType=Alarm&sort=activityDateTime desc`\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/monitor/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/monitor/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get a list of recordings",
+    "parameters": [
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only recordings whose meeting start time is on or after this timestamp (ISO 8601). Default: 7 days before `to`.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only recordings whose meeting start time is on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "ownersUpns",
+      "in": "query",
+      "description": "Filter by meeting owner UPNs (OR condition). Example: `?ownersUpns=u1@aaaa.com&ownersUpns=u2@aaaa.com`.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "participants",
+      "in": "query",
+      "description": "Filter by one or more participant UPNs. Returns recordings with any of the listed participants.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "sharedExternalOnly",
+      "in": "query",
+      "description": "If true, return only externally shared recordings.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "sharedWithOrgOnly",
+      "in": "query",
+      "description": "If true, return recordings shared with the whole organization.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "includeFailed",
+      "in": "query",
+      "description": "If true, also return recordings that failed processing.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "meetingStatus",
+      "in": "query",
+      "description": "Filter by status: `ready` (published) or `edit` (unpublished).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "ready",
+        "edit"
+       ]
+      }
+     },
+     {
+      "name": "systemMeetingId",
+      "in": "query",
+      "description": "Filter by the system (Teams/conversation) meeting ID.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "withContent",
+      "in": "query",
+      "description": "If true, populate the content field with the meeting content file names.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Maximum number of items per page. Default: 10. 0 returns INVALID_REQUEST.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "default": 10
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **0** (page=2 returns the third page).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 0,
+       "default": 0
+      }
+     },
+     {
+      "name": "sortBy",
+      "in": "query",
+      "description": "Field to sort by: `startTime` (meeting start time), `creatorName` (meeting owner name), `subject` (meeting subject).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "startTime",
+        "creatorName",
+        "subject"
+       ],
+       "default": "startTime"
+      }
+     },
+     {
+      "name": "sortDirection",
+      "in": "query",
+      "description": "Either 1 (ascending) or -1 (descending).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "enum": [
+        1,
+        -1
+       ],
+       "default": -1
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success. Returns an empty `recordings` array when nothing matches.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataResponse"
+        },
+        "example": {
+         "pageRecord": {
+          "page": 0,
+          "pageSize": 10,
+          "nextPage": "https://mitest.ai-logix.net/api/integration/v1/recordings?...&page=1",
+          "previousPage": null,
+          "pagesCount": 38,
+          "totalCount": 375
+         },
+         "recordings": [
+          {
+           "id": "6a326751f941c53dcb066327",
+           "subject": "Weekly Sync",
+           "startTime": "2026-06-11T09:00:12Z",
+           "endTime": "2026-06-11T09:41:03Z",
+           "meetingOwner": {
+            "userId": "8f14e45f-ceea-4d1a-9e3a-1b2c3d4e5f60",
+            "displayName": "User One",
+            "email": "user@audiocodes.com"
+           },
+           "systemSummaries": [
+            {
+             "id": "sum_5c1a2b3d",
+             "summaryType": "Bullets",
+             "recapStatus": "Ready",
+             "createdAt": "2026-06-11T09:45:10Z"
+            }
+           ],
+           "content": {
+            "audios": {
+             "status": "available",
+             "isRecorded": true
+            },
+            "transcriptionInfo": [
+             {
+              "vttFiles": {
+               "status": "Ready"
+              }
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getRecordings",
+    "description": "The primary discovery endpoint for meeting recordings. Returns a paginated, sorted list of recordings that started within the time range (last week by default) and match the filters. Recording fields are described in the RecordingMetadata schema.\n\nExamples:\n* `?meetingStatus=ready&limit=50&page=0&withContent=true`\n* `?participants=user1@example.com&participants=user2@example.com`\n\n**INVALID_REQUEST** causes include: limit set to 0, negative page, unknown sortBy, sortDirection other than 1/-1, unrecognized meetingStatus, malformed from/to combination.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/metadata/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/metadata/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/user/{upn}": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get a list of recordings for a user",
+    "parameters": [
+     {
+      "name": "upn",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Full UPN of the user (for example `user@example.com`). A partial or unknown UPN returns 200 with zero results. An empty UPN returns 404.",
+      "example": "user@example.com"
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only recordings whose meeting start time is on or after this timestamp (ISO 8601). Default: 7 days before `to`.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only recordings whose meeting start time is on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "ownersUpns",
+      "in": "query",
+      "description": "Filter by meeting owner UPNs (OR condition). Example: `?ownersUpns=u1@aaaa.com&ownersUpns=u2@aaaa.com`.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "participants",
+      "in": "query",
+      "description": "Filter by one or more participant UPNs. Returns recordings with any of the listed participants.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "sharedExternalOnly",
+      "in": "query",
+      "description": "If true, return only externally shared recordings.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "sharedWithOrgOnly",
+      "in": "query",
+      "description": "If true, return recordings shared with the whole organization.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "includeFailed",
+      "in": "query",
+      "description": "If true, also return recordings that failed processing.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "meetingStatus",
+      "in": "query",
+      "description": "Filter by status: `ready` (published) or `edit` (unpublished).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "ready",
+        "edit"
+       ]
+      }
+     },
+     {
+      "name": "systemMeetingId",
+      "in": "query",
+      "description": "Filter by the system (Teams/conversation) meeting ID.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "withContent",
+      "in": "query",
+      "description": "If true, populate the content field with the meeting content file names.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Maximum number of items per page. Default: 10. 0 returns INVALID_REQUEST.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "default": 10
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **0** (page=2 returns the third page).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 0,
+       "default": 0
+      }
+     },
+     {
+      "name": "sortBy",
+      "in": "query",
+      "description": "Field to sort by: `startTime` (meeting start time), `creatorName` (meeting owner name), `subject` (meeting subject).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "startTime",
+        "creatorName",
+        "subject"
+       ],
+       "default": "startTime"
+      }
+     },
+     {
+      "name": "sortDirection",
+      "in": "query",
+      "description": "Either 1 (ascending) or -1 (descending).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "enum": [
+        1,
+        -1
+       ],
+       "default": -1
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success. Returns an empty `recordings` array when nothing matches.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataResponse"
+        },
+        "example": {
+         "pageRecord": {
+          "page": 0,
+          "pageSize": 10,
+          "nextPage": "https://mitest.ai-logix.net/api/integration/v1/recordings?...&page=1",
+          "previousPage": null,
+          "pagesCount": 38,
+          "totalCount": 375
+         },
+         "recordings": [
+          {
+           "id": "6a326751f941c53dcb066327",
+           "subject": "Weekly Sync",
+           "startTime": "2026-06-11T09:00:12Z",
+           "endTime": "2026-06-11T09:41:03Z",
+           "meetingOwner": {
+            "userId": "8f14e45f-ceea-4d1a-9e3a-1b2c3d4e5f60",
+            "displayName": "User One",
+            "email": "user@audiocodes.com"
+           },
+           "systemSummaries": [
+            {
+             "id": "sum_5c1a2b3d",
+             "summaryType": "Bullets",
+             "recapStatus": "Ready",
+             "createdAt": "2026-06-11T09:45:10Z"
+            }
+           ],
+           "content": {
+            "audios": {
+             "status": "available",
+             "isRecorded": true
+            },
+            "transcriptionInfo": [
+             {
+              "vttFiles": {
+               "status": "Ready"
+              }
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getRecordingsForUser",
+    "description": "Same as Get a list of recordings, limited to the recordings of one user. A user is associated with a recording if they are its owner, a participant, or a scheduled participant, if the meeting was shared with them, or if it is an open company meeting.\n\nExample: `/recordings/user/abc@example.com`\n\n**INVALID_REQUEST** causes include: limit set to 0, negative page, unknown sortBy, sortDirection other than 1/-1, unrecognized meetingStatus, malformed from/to combination.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/metadata/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/metadata/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/insights": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get a list of recordings with insights and transcript",
+    "parameters": [
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only recordings whose creation time of the transcript or insights is on or after this timestamp (ISO 8601). Default: 7 days before `to`.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only recordings whose creation time of the transcript or insights is on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "ownersUpns",
+      "in": "query",
+      "description": "Filter by meeting owner UPNs (OR condition). Example: `?ownersUpns=u1@aaaa.com&ownersUpns=u2@aaaa.com`.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "participants",
+      "in": "query",
+      "description": "Filter by one or more participant UPNs. Returns recordings with any of the listed participants.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "sharedExternalOnly",
+      "in": "query",
+      "description": "If true, return only externally shared recordings.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "sharedWithOrgOnly",
+      "in": "query",
+      "description": "If true, return recordings shared with the whole organization.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "includeFailed",
+      "in": "query",
+      "description": "If true, also return recordings that failed processing.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "meetingStatus",
+      "in": "query",
+      "description": "Filter by status: `ready` (published) or `edit` (unpublished).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "ready",
+        "edit"
+       ]
+      }
+     },
+     {
+      "name": "systemMeetingId",
+      "in": "query",
+      "description": "Filter by the system (Teams/conversation) meeting ID.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "withContent",
+      "in": "query",
+      "description": "If true, populate the content field with the meeting content file names.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Maximum number of items per page. Default: 10. 0 returns INVALID_REQUEST.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "default": 10
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **0** (page=2 returns the third page).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 0,
+       "default": 0
+      }
+     },
+     {
+      "name": "sortBy",
+      "in": "query",
+      "description": "Field to sort by: `startTime` (meeting start time), `creatorName` (meeting owner name), `subject` (meeting subject).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "startTime",
+        "creatorName",
+        "subject"
+       ],
+       "default": "startTime"
+      }
+     },
+     {
+      "name": "sortDirection",
+      "in": "query",
+      "description": "Either 1 (ascending) or -1 (descending).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "enum": [
+        1,
+        -1
+       ],
+       "default": -1
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success. Returns an empty `recordings` array when nothing matches.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataDetailedResponse"
+        },
+        "example": {
+         "pageRecord": {
+          "page": 0,
+          "pageSize": 10,
+          "nextPage": "https://mitest.ai-logix.net/api/integration/v1/recordings?...&page=1",
+          "previousPage": null,
+          "pagesCount": 38,
+          "totalCount": 375
+         },
+         "recordings": [
+          {
+           "id": "6a326751f941c53dcb066327",
+           "subject": "Weekly Sync",
+           "startTime": "2026-06-11T09:00:12Z",
+           "endTime": "2026-06-11T09:41:03Z",
+           "meetingOwner": {
+            "userId": "8f14e45f-ceea-4d1a-9e3a-1b2c3d4e5f60",
+            "displayName": "User One",
+            "email": "user@audiocodes.com"
+           },
+           "systemSummaries": [
+            {
+             "id": "sum_5c1a2b3d",
+             "summaryType": "Bullets",
+             "recapStatus": "Ready",
+             "createdAt": "2026-06-11T09:45:10Z"
+            }
+           ],
+           "content": {
+            "audios": {
+             "status": "available",
+             "isRecorded": true
+            },
+            "transcriptionInfo": [
+             {
+              "vttFiles": {
+               "status": "Ready"
+              }
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getRecordingsWithInsights",
+    "description": "Same as Get a list of recordings, limited to recordings for which a transcript and insights have been created. **`from`/`to` refer to the creation time of the transcript or insights**, not the meeting start time.\n\nExample: `/recordings/insights?participants=user1@aaaa.com`\n\n**INVALID_REQUEST** causes include: limit set to 0, negative page, unknown sortBy, sortDirection other than 1/-1, unrecognized meetingStatus, malformed from/to combination.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/metadata/r`, `extapi/insights/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/metadata/r",
+     "extapi/insights/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/insights/user/{upn}": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get a list of recordings with insights or transcript for a user",
+    "parameters": [
+     {
+      "name": "upn",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Full UPN of the user (for example `user@example.com`). A partial or unknown UPN returns 200 with zero results. An empty UPN returns 404.",
+      "example": "user@example.com"
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Include only recordings whose creation time of the transcript or insights is on or after this timestamp (ISO 8601). Default: 7 days before `to`.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Include only recordings whose creation time of the transcript or insights is on or before this timestamp (ISO 8601). Default: current datetime.",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "ownersUpns",
+      "in": "query",
+      "description": "Filter by meeting owner UPNs (OR condition). Example: `?ownersUpns=u1@aaaa.com&ownersUpns=u2@aaaa.com`.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "participants",
+      "in": "query",
+      "description": "Filter by one or more participant UPNs. Returns recordings with any of the listed participants.",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "style": "form",
+      "explode": true
+     },
+     {
+      "name": "sharedExternalOnly",
+      "in": "query",
+      "description": "If true, return only externally shared recordings.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "sharedWithOrgOnly",
+      "in": "query",
+      "description": "If true, return recordings shared with the whole organization.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "includeFailed",
+      "in": "query",
+      "description": "If true, also return recordings that failed processing.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "meetingStatus",
+      "in": "query",
+      "description": "Filter by status: `ready` (published) or `edit` (unpublished).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "ready",
+        "edit"
+       ]
+      }
+     },
+     {
+      "name": "systemMeetingId",
+      "in": "query",
+      "description": "Filter by the system (Teams/conversation) meeting ID.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "withContent",
+      "in": "query",
+      "description": "If true, populate the content field with the meeting content file names.",
+      "schema": {
+       "type": "boolean",
+       "default": false
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Maximum number of items per page. Default: 10. 0 returns INVALID_REQUEST.",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 1,
+       "default": 10
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Page to return. Numbering starts at **0** (page=2 returns the third page).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "minimum": 0,
+       "default": 0
+      }
+     },
+     {
+      "name": "sortBy",
+      "in": "query",
+      "description": "Field to sort by: `startTime` (meeting start time), `creatorName` (meeting owner name), `subject` (meeting subject).",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "startTime",
+        "creatorName",
+        "subject"
+       ],
+       "default": "startTime"
+      }
+     },
+     {
+      "name": "sortDirection",
+      "in": "query",
+      "description": "Either 1 (ascending) or -1 (descending).",
+      "schema": {
+       "type": "integer",
+       "format": "int32",
+       "enum": [
+        1,
+        -1
+       ],
+       "default": -1
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success. Returns an empty `recordings` array when nothing matches.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataDetailedResponse"
+        },
+        "example": {
+         "pageRecord": {
+          "page": 0,
+          "pageSize": 10,
+          "nextPage": "https://mitest.ai-logix.net/api/integration/v1/recordings?...&page=1",
+          "previousPage": null,
+          "pagesCount": 38,
+          "totalCount": 375
+         },
+         "recordings": [
+          {
+           "id": "6a326751f941c53dcb066327",
+           "subject": "Weekly Sync",
+           "startTime": "2026-06-11T09:00:12Z",
+           "endTime": "2026-06-11T09:41:03Z",
+           "meetingOwner": {
+            "userId": "8f14e45f-ceea-4d1a-9e3a-1b2c3d4e5f60",
+            "displayName": "User One",
+            "email": "user@audiocodes.com"
+           },
+           "systemSummaries": [
+            {
+             "id": "sum_5c1a2b3d",
+             "summaryType": "Bullets",
+             "recapStatus": "Ready",
+             "createdAt": "2026-06-11T09:45:10Z"
+            }
+           ],
+           "content": {
+            "audios": {
+             "status": "available",
+             "isRecorded": true
+            },
+            "transcriptionInfo": [
+             {
+              "vttFiles": {
+               "status": "Ready"
+              }
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getRecordingsWithInsightsForUser",
+    "description": "Same as Get a list of recordings with insights and transcript, limited to one user's recordings. A user is associated with a recording if they are its owner, a participant, or a scheduled participant, if the meeting was shared with them, or if it is an open company meeting. By default the list is sorted by the creation date of the insight or transcript. **`from`/`to` refer to the creation time of the transcript or insights.**\n\nExample: `/recordings/insights/user/user1@aaaa.com?from=2026-06-10T00:00:00Z&to=2026-06-17T23:59:59Z&sortBy=startTime&sortDirection=-1&page=0&limit=100`\n\n**INVALID_REQUEST** causes include: limit set to 0, negative page, unknown sortBy, sortDirection other than 1/-1, unrecognized meetingStatus, malformed from/to combination.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/metadata/r`, `extapi/insights/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/metadata/r",
+     "extapi/insights/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/{id}": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get metadata of a single recording by ID",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the target recording.",
+      "example": "6a326751f941c53dcb066327"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadata"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getRecording",
+    "description": "Returns the full metadata of one recording (meeting): status and details of summaries, action items, decisions and Q&A; AI templates used and recap status; transcription details; meeting owner and participants; timing; meeting ID, subject and join URL; media content type; and a link to play back media from your own BYOS storage.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/metadata/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/metadata/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/{id}/insights": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get metadata and insights content of a single recording by ID",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the target recording.",
+      "example": "6a326751f941c53dcb066327"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataWithInsights"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/INVALID_REQUEST"
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getRecordingWithInsights",
+    "description": "Returns the full metadata of a recording (as in Get metadata of a single recording by ID) plus the content of its AI-generated insights: summary contents and structured topics/speakers, action item, decision and template text, meeting prep contents, and Q&A and issue/solution pairs with speakers.\n\nSkip any insight whose `recapStatus` is not yet `Ready` and retry later.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/metadata/r`, `extapi/insights/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/metadata/r",
+     "extapi/insights/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/{id}/insights/{insightId}": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get the content of an insight",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the target recording.",
+      "example": "6a326751f941c53dcb066327"
+     },
+     {
+      "name": "insightId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the insight (for example a systemSummaries[].id)."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.InsightContent"
+        },
+        "example": {
+         "content": "The mobile gallery flicker improved after adding a delay buffer...",
+         "contentType": "text/plain"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getInsightContent",
+    "description": "Returns the content of a specific insight belonging to a recording.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/insights/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/insights/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/{id}/templates/{templateId}": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get the content of a recap template",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the target recording.",
+      "example": "6a326751f941c53dcb066327"
+     },
+     {
+      "name": "templateId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the template output. **Use the `systemTemplates[].id` value** from the /recordings/{id}/insights response, *not* `templateId`."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.InsightContent"
+        },
+        "example": {
+         "content": "<div dir=\"ltr\"><h1>...</h1>...</div>",
+         "contentType": "text/html"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getTemplateContent",
+    "description": "Returns the content of a specific recap template belonging to a recording.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/insights/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/insights/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  },
+  "/api/integration/v1/recordings/{id}/transcript": {
+   "get": {
+    "tags": [
+     "Recordings"
+    ],
+    "summary": "Get the transcript of a recording",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Unique identifier of the target recording.",
+      "example": "6a326751f941c53dcb066327"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The WebVTT transcript file. Each segment lists its number, date/time range, speaker, and spoken text.",
+      "content": {
+       "text/vtt": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        },
+        "example": "WEBVTT\n\n1\n00:00:00.000 --> 00:00:04.200\n<v User One>Good morning, everyone."
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/INVALID_CLIENT_CREDENTIALS"
+     },
+     "403": {
+      "$ref": "#/components/responses/INSUFFICIENT_PERMISSIONS"
+     },
+     "404": {
+      "$ref": "#/components/responses/RESOURCE_NOT_FOUND"
+     },
+     "500": {
+      "$ref": "#/components/responses/INTERNAL_SERVER_ERROR"
+     }
+    },
+    "operationId": "getTranscript",
+    "description": "Downloads the VTT transcript file of a recording. Send `Accept: text/vtt`. Check `content.transcriptionInfo[].vttFiles.status == \"Ready\"` first.\n\n**Authorization:** Bearer token. Required permission scope(s): `extapi/vtt/r`.\n\nItems are returned only if the authenticated principal's access policy permits viewing them.",
+    "x-required-scopes": [
+     "extapi/vtt/r"
+    ],
+    "security": [
+     {
+      "Bearer": []
+     }
+    ]
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.AtachmentDataDto": {
+    "title": "AtachmentData",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier for this attachment.",
+      "nullable": true
+     },
+     "name": {
+      "type": "string",
+      "description": "File name of the attachment.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "description": "UPN of the user who uploaded the attachment.",
+      "nullable": true
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "UTC timestamp of when the attachment was uploaded.",
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Metadata for a single attachment file."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.AtachmentDto": {
+    "title": "Atachment",
+    "type": "object",
+    "properties": {
+     "subPath": {
+      "type": "string",
+      "description": "Blob storage sub-path where attachments are stored.",
+      "nullable": true
+     },
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.AtachmentDataDto"
+      },
+      "description": "List of individual attachment items.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Attachments collection associated with a meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.AuditLogsDto": {
+    "title": "AuditLogs",
+    "type": "object",
+    "properties": {
+     "requestDateTime": {
+      "type": "string",
+      "description": "Timestamp of the event (UTC).",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "user": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserDto"
+     },
+     "activity": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/AuditActivity"
+       }
+      ],
+      "description": "Audit action performed."
+     },
+     "description": {
+      "type": "string",
+      "description": "Human-readable description.",
+      "nullable": true
+     },
+     "item": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/AuditItem"
+       }
+      ],
+      "description": "Type of resource to which the audit trail entry refers."
+     }
+    },
+    "additionalProperties": false,
+    "description": "A single audit log entry representing a user activity event."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.AuditLogsResponseDto": {
+    "title": "AuditLogsResponse",
+    "type": "object",
+    "properties": {
+     "userActivityLogs": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.AuditLogsDto"
+      },
+      "description": "The audit log entries returned for this page.",
+      "nullable": true
+     },
+     "pageRecord": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.PageRecord"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Paginated response containing a list of audit log entries."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.BaseUserInfoDto": {
+    "title": "BaseUserInfo",
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Name of the meeting participant identified as this speaker by Meeting Insights' speaker detection.",
+      "nullable": true
+     },
+     "azureOid": {
+      "type": "string",
+      "description": "Azure Active Directory Object ID of the user.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Minimal user identity containing UPN and Azure Object ID."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Command": {
+    "type": "object",
+    "properties": {
+     "cmdName": {
+      "type": "string",
+      "description": "Name of the command (e.g. pause, resume, stop).",
+      "nullable": true
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the command was issued.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "createdBy": {
+      "type": "string",
+      "description": "UPN or identifier of the user or system that issued the command.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "A single media control command."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.ContentDto": {
+    "title": "Content",
+    "type": "object",
+    "properties": {
+     "transcriptionInfo": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.TranscriptionInfo"
+      },
+      "description": "Transcription sessions for this recording, each with speaker assignments and VTT file references.",
+      "nullable": true
+     },
+     "path": {
+      "type": "string",
+      "description": "Blob storage path for this content.",
+      "nullable": true
+     },
+     "type": {
+      "type": "string",
+      "description": "The recording's overall content/media type (audio, video, and/or screen-shared content).",
+      "nullable": true
+     },
+     "audios": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaInfo"
+     },
+     "videos": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaInfo"
+     },
+     "slides": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.SlidesInfo"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Media content including transcription speaker mapping and VTT file references."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.ContentDtoDetailed": {
+    "title": "ContentDetailed",
+    "type": "object",
+    "properties": {
+     "attachments": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.AtachmentDto"
+     },
+     "transcriptionInfo": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.TranscriptionInfoDetailed"
+      },
+      "description": "Transcription sessions with detailed speaker identity information.",
+      "nullable": true
+     },
+     "path": {
+      "type": "string",
+      "description": "Blob storage path for this content.",
+      "nullable": true
+     },
+     "type": {
+      "type": "string",
+      "description": "The recording's overall content/media type (audio, video, and/or screen-shared content).",
+      "nullable": true
+     },
+     "audios": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaInfo"
+     },
+     "videos": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaInfo"
+     },
+     "slides": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.SlidesInfo"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Detailed media content including attachments and enhanced transcription information."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.InsightContent": {
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "description": "The generated insight or template text.",
+      "nullable": true
+     },
+     "contentType": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/ContentMediaType"
+       }
+      ],
+      "description": "Media type of the content."
+     }
+    },
+    "additionalProperties": false,
+    "description": "The raw content of a single insight or template item."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.AiStatus": {
+    "type": "object",
+    "properties": {
+     "lastModifiedAt": {
+      "type": "string",
+      "description": "Timestamp of the last edit made to this AI-generated item.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "lastModifiedBy": {
+      "type": "string",
+      "description": "The user who last edited this AI-generated item.",
+      "nullable": true
+     },
+     "isDone": {
+      "type": "boolean",
+      "description": "Whether the action item has been marked Done by the recipient."
+     }
+    },
+    "additionalProperties": false,
+    "description": "AI processing status for an insight item."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Blob storage path of the referenced content.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "A reference to a position within a transcript or content blob."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.DataWithSpeakerDto": {
+    "title": "DataWithSpeaker",
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "description": "The text content of this item.",
+      "nullable": true
+     },
+     "speakers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SpeakerNameDto"
+      },
+      "description": "Speakers associated with this content.",
+      "nullable": true
+     },
+     "azureOid": {
+      "type": "string",
+      "description": "Azure AD object identifier of the speaker.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Text content attributed to one or more speakers."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.IssueAndSolutionItem": {
+    "type": "object",
+    "properties": {
+     "issue": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.DataWithSpeakerDto"
+     },
+     "solution": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.DataWithSpeakerDto"
+     },
+     "startTime": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this issue was raised.",
+      "nullable": true,
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "A paired issue and solution item with its meeting timestamp."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.QAndAItems": {
+    "type": "object",
+    "properties": {
+     "question": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.DataWithSpeakerDto"
+     },
+     "answer": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.DataWithSpeakerDto"
+     },
+     "startTime": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this Q&A exchange occurred.",
+      "nullable": true,
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "A paired question and answer item with its meeting timestamp."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SpeakerNameDto": {
+    "title": "SpeakerName",
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Display name of the speaker.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "A speaker name entry used within insight content attribution."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SubTopicDto": {
+    "title": "SubTopic",
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Title of the topic.",
+      "nullable": true
+     },
+     "startTime": {
+      "type": "string",
+      "description": "Meeting timestamp (seconds) at which this topic started.",
+      "nullable": true
+     },
+     "endTime": {
+      "type": "string",
+      "description": "Meeting timestamp (seconds) at which this topic ended.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "A discussion topic or sub-topic with a title and time range."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemDto": {
+    "title": "SystemAiActionItem",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the action item.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "description": "UPN of the user who created the action item.",
+      "nullable": true
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "Creation timestamp (UTC).",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "isPublished": {
+      "type": "boolean",
+      "description": "Whether the action item has been approved as a regular (published) action item. When 'Auto Approve Action Items' is disabled, AI-generated action items are added as suggested action items and need user approval before publication."
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the action item content (e.g. en-US).",
+      "nullable": true
+     },
+     "dueDateText": {
+      "type": "string",
+      "description": "Due date text filled in by AI from the content of the action item. Only specified if no due date was entered manually.",
+      "nullable": true
+     },
+     "dueDate": {
+      "type": "string",
+      "description": "Manually entered due date for the action item.",
+      "format": "date-time",
+      "nullable": true
+     },
+     "importance": {
+      "type": "string",
+      "description": "Importance level of the action item (e.g. High, Medium, Low).",
+      "nullable": true
+     },
+     "moreDetails": {
+      "type": "string",
+      "description": "Additional context or detail for the action item.",
+      "nullable": true
+     },
+     "assignedUsers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users assigned to this action item.",
+      "nullable": true
+     },
+     "aiStatus": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.AiStatus"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     }
+    },
+    "additionalProperties": false,
+    "description": "An AI-generated action item extracted from a meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemWithContentDto": {
+    "title": "SystemAiActionItemWithContent",
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "description": "The text of the AI-generated action item.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the action item.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "description": "UPN of the user who created the action item.",
+      "nullable": true
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "Creation timestamp (UTC).",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "isPublished": {
+      "type": "boolean",
+      "description": "Whether the action item has been approved as a regular (published) action item. When 'Auto Approve Action Items' is disabled, AI-generated action items are added as suggested action items and need user approval before publication."
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the action item content (e.g. en-US).",
+      "nullable": true
+     },
+     "dueDateText": {
+      "type": "string",
+      "description": "Due date text filled in by AI from the content of the action item. Only specified if no due date was entered manually.",
+      "nullable": true
+     },
+     "dueDate": {
+      "type": "string",
+      "description": "Manually entered due date for the action item.",
+      "format": "date-time",
+      "nullable": true
+     },
+     "importance": {
+      "type": "string",
+      "description": "Importance level of the action item (e.g. High, Medium, Low).",
+      "nullable": true
+     },
+     "moreDetails": {
+      "type": "string",
+      "description": "Additional context or detail for the action item.",
+      "nullable": true
+     },
+     "assignedUsers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users assigned to this action item.",
+      "nullable": true
+     },
+     "aiStatus": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.AiStatus"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     }
+    },
+    "additionalProperties": false,
+    "description": "An AI-generated action item with its full inline text content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemCustomTemplateDto": {
+    "title": "SystemCustomTemplate",
+    "type": "object",
+    "properties": {
+     "templateId": {
+      "type": "string",
+      "description": "Identifier of the AI summary template (from the Template Library) applied when generating this recap.",
+      "nullable": true
+     },
+     "templateName": {
+      "type": "string",
+      "description": "Name of the AI summary template applied to this meeting's recap (for example, a department- or sector-specific template).",
+      "nullable": true
+     },
+     "contentRef": {
+      "type": "string",
+      "description": "Blob storage path of the generated template content.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of this template output. Use this value (not templateId) as {templateId} in GET /recordings/{id}/templates/{templateId}.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "description": "UPN of the user who generated this template output.",
+      "nullable": true
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "UTC timestamp of when this template output was created.",
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Output of a custom recap template applied to a meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemCustomTemplateWithContentDto": {
+    "title": "SystemCustomTemplateWithContent",
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "description": "AI-generated summary content produced with the applied Template Library template (Limited, Custom, or Advanced).",
+      "nullable": true
+     },
+     "templateId": {
+      "type": "string",
+      "description": "Identifier of the AI summary template (from the Template Library) applied when generating this recap.",
+      "nullable": true
+     },
+     "templateName": {
+      "type": "string",
+      "description": "Name of the AI summary template applied to this meeting's recap (for example, a department- or sector-specific template).",
+      "nullable": true
+     },
+     "contentRef": {
+      "type": "string",
+      "description": "Blob storage path of the generated template content.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of this template output. Use this value (not templateId) as {templateId} in GET /recordings/{id}/templates/{templateId}.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "description": "UPN of the user who generated this template output.",
+      "nullable": true
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "UTC timestamp of when this template output was created.",
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Custom template output including the full inline generated content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemDecisionDto": {
+    "title": "SystemDecision",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the decision.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the decision was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "version": {
+      "type": "integer",
+      "description": "Schema/version identifier of the decision record.",
+      "format": "int32"
+     }
+    },
+    "additionalProperties": false,
+    "description": "A decision captured during the meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemDecisionWithContentDto": {
+    "title": "SystemDecisionWithContent",
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "description": "The text of the AI-generated decision reached during the meeting.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the decision.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the decision was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "version": {
+      "type": "integer",
+      "description": "Schema/version identifier of the decision record.",
+      "format": "int32"
+     }
+    },
+    "additionalProperties": false,
+    "description": "A decision with its full inline text content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemIssuesAndSolutionsDto": {
+    "title": "SystemIssuesAndSolutions",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of this insight.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this insight was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "type": "string",
+      "description": "Processing status of this insight (e.g. Ready, Processing).",
+      "nullable": true
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the content (e.g. en-US).",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "AI-generated issues and solutions insight entry for a meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemIssuesAndSolutionsWithContentDto": {
+    "title": "SystemIssuesAndSolutionsWithContent",
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.IssueAndSolutionItem"
+      },
+      "description": "List of individual issue-and-solution pairs extracted from the meeting.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of this insight.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this insight was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "type": "string",
+      "description": "Processing status of this insight (e.g. Ready, Processing).",
+      "nullable": true
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the content (e.g. en-US).",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Issues and solutions insight with full inline content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingPrepDto": {
+    "title": "SystemMeetingPrep",
+    "type": "object",
+    "properties": {
+     "systemMeetingPrep": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemPreapareMeDto"
+      },
+      "description": "List of meeting preparation entries.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Container for meeting preparation items."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingPrepWithContentDto": {
+    "title": "SystemMeetingPrepWithContent",
+    "type": "object",
+    "properties": {
+     "systemMeetingPrep": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemPreapareMeWithContentDto"
+      },
+      "description": "List of meeting preparation entries with inline content.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Container for meeting preparation items with inline content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingSummaryDto": {
+    "title": "SystemMeetingSummary",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the summary.",
+      "nullable": true
+     },
+     "summaryType": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.MeetingSummaryType"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.StatusType"
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the summary (e.g. en-US).",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the summary was created.",
+      "nullable": true,
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "An AI-generated meeting summary entry."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemOutlineDto": {
+    "title": "SystemOutline",
+    "type": "object",
+    "properties": {
+     "topics": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.Topic"
+      },
+      "description": "Top-level topics discussed during the meeting.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Topic outline generated from a meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemPreapareMeDto": {
+    "title": "SystemPreaparMe",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the preparation item.",
+      "nullable": true
+     },
+     "type": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.MeetingSummaryType"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.StatusType"
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the preparation item (e.g. en-US).",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this item was created.",
+      "nullable": true,
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "A single AI-generated meeting preparation item."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemPreapareMeWithContentDto": {
+    "title": "SystemPreapareMeWithContent",
+    "type": "object",
+    "properties": {
+     "contents": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Content of the AI-generated meeting preparation notes.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the preparation item.",
+      "nullable": true
+     },
+     "type": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.MeetingSummaryType"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.StatusType"
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the preparation item (e.g. en-US).",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this item was created.",
+      "nullable": true,
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false,
+    "description": "A meeting preparation item with inline content bodies."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemQuestionsAndAnswersDto": {
+    "title": "SystemQuestionsAndAnswers",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the Q&A insight.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this insight was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "type": "string",
+      "description": "Processing status of this insight (e.g. Ready, Processing).",
+      "nullable": true
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the Q&A content (e.g. en-US).",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "AI-generated questions-and-answers insight entry for a meeting."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemQuestionsAndAnswersWithContentDto": {
+    "title": "SystemQuestionsAndAnswersWithContent",
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.QAndAItems"
+      },
+      "nullable": true,
+      "description": "List of question-and-answer pairs captured by the AI-generated Q&A insight."
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the Q&A insight.",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when this insight was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "type": "string",
+      "description": "Processing status of this insight (e.g. Ready, Processing).",
+      "nullable": true
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the Q&A content (e.g. en-US).",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Questions-and-answers insight with full inline content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.Topic": {
+    "title": "Topic",
+    "type": "object",
+    "properties": {
+     "subTopics": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SubTopicDto"
+      },
+      "description": "Sub-topics nested under this topic.",
+      "nullable": true
+     },
+     "title": {
+      "type": "string",
+      "description": "Title of the topic.",
+      "nullable": true
+     },
+     "startTime": {
+      "type": "string",
+      "description": "Meeting timestamp (seconds) at which this topic started.",
+      "nullable": true
+     },
+     "endTime": {
+      "type": "string",
+      "description": "Meeting timestamp (seconds) at which this topic ended.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "A top-level topic discussed during the meeting, optionally containing sub-topics."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.MediaEvents": {
+    "type": "object",
+    "properties": {
+     "systemCmds": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Command"
+      },
+      "description": "Commands triggered automatically by the system (e.g. auto-pause on silence).",
+      "nullable": true
+     },
+     "userCmds": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Command"
+      },
+      "description": "Commands triggered by a user (e.g. manual pause, resume).",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Media control events (system and user commands) associated with a recording."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.MediaInfo": {
+    "title": "File",
+    "type": "object",
+    "properties": {
+     "files": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "File names of the recorded media. Only returned when the withContent request parameter is true.",
+      "nullable": true
+     },
+     "subPath": {
+      "type": "string",
+      "description": "Blob storage sub-path for this file group.",
+      "nullable": true
+     },
+     "status": {
+      "type": "string",
+      "description": "Media availability / processing status.",
+      "nullable": true
+     },
+     "isRecorded": {
+      "type": "boolean",
+      "description": "Whether this media was captured for the meeting, according to Meeting Insights' recording options."
+     }
+    },
+    "additionalProperties": false,
+    "description": "Media file group (audio or video) with a list of individual file names."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.PageRecord": {
+    "type": "object",
+    "properties": {
+     "page": {
+      "type": "integer",
+      "description": "Current page number (zero-based).",
+      "format": "int32"
+     },
+     "pageSize": {
+      "type": "integer",
+      "description": "Number of items per page.",
+      "format": "int32"
+     },
+     "nextPage": {
+      "type": "string",
+      "description": "URL to retrieve the next page of results. Null if on the last page.",
+      "nullable": true
+     },
+     "previousPage": {
+      "type": "string",
+      "description": "URL to retrieve the previous page of results. Null if on the first page.",
+      "nullable": true
+     },
+     "pagesCount": {
+      "type": "integer",
+      "description": "Total number of pages available for the current query.",
+      "format": "int32"
+     },
+     "totalCount": {
+      "type": "integer",
+      "description": "Total number of matching records across all pages.",
+      "format": "int64"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Pagination metadata included in paged Audit Logs and Recordings responses (page numbering starts at 0)."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadata": {
+    "type": "object",
+    "properties": {
+     "systemSummaries": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingSummaryDto"
+      },
+      "description": "AI-generated meeting summaries.",
+      "nullable": true
+     },
+     "systemActionItems": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemDto"
+      },
+      "description": "AI-generated action items extracted from the meeting.",
+      "nullable": true
+     },
+     "suggestedSystemActionItems": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemDto"
+      },
+      "description": "Action items suggested by the AI but not yet confirmed.",
+      "nullable": true
+     },
+     "systemDecisions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemDecisionDto"
+      },
+      "description": "Decisions captured during the meeting.",
+      "nullable": true
+     },
+     "systemMeetingPrep": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingPrepDto"
+      },
+      "description": "Meeting preparation items.",
+      "nullable": true
+     },
+     "systemOutlines": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemOutlineDto"
+      },
+      "description": "Topic outlines generated from the meeting.",
+      "nullable": true
+     },
+     "systemQuestionsAndAnswers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemQuestionsAndAnswersDto"
+      },
+      "description": "Questions and answers extracted from the meeting.",
+      "nullable": true
+     },
+     "systemTemplates": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemCustomTemplateDto"
+      },
+      "description": "Custom recap template outputs for this recording.",
+      "nullable": true
+     },
+     "systemIssuesAndSolutions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemIssuesAndSolutionsDto"
+      },
+      "description": "Issues and solutions identified during the meeting.",
+      "nullable": true
+     },
+     "content": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.ContentDto"
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique recording (call) ID.",
+      "nullable": true
+     },
+     "meetingOwner": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+     },
+     "participants": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users who joined the meeting.",
+      "nullable": true
+     },
+     "scheduledParticipants": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users who were invited (scheduled) for the meeting.",
+      "nullable": true
+     },
+     "sharedWithUsers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users the recording has been shared with.",
+      "nullable": true
+     },
+     "startTime": {
+      "type": "string",
+      "description": "Time when the recording started (UTC).",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "endTime": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the meeting ended. Null if not yet ended.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "subject": {
+      "type": "string",
+      "description": "Meeting subject / title.",
+      "nullable": true
+     },
+     "systemMeetingId": {
+      "type": "string",
+      "description": "Unique identifier of the Teams/system meeting.",
+      "nullable": true
+     },
+     "recurringPattern": {
+      "type": "string",
+      "description": "Recurrence pattern of the meeting series (e.g. daily, weekly).",
+      "nullable": true
+     },
+     "recurringId": {
+      "type": "string",
+      "description": "Identifier that links all occurrences of a recurring meeting series.",
+      "nullable": true
+     },
+     "conferenceId": {
+      "type": "string",
+      "description": "Unique identifier of the conference call.",
+      "nullable": true
+     },
+     "meetingStatus": {
+      "type": "string",
+      "description": "Publication status of the meeting: Ready (published) or Edit (unpublished).",
+      "nullable": true
+     },
+     "meetingSubStatus": {
+      "type": "string",
+      "description": "Granular sub-status providing additional detail about the meeting state.",
+      "nullable": true
+     },
+     "mediaStatus": {
+      "type": "string",
+      "description": "Status of the media, for example Available, In Process, Failed, Deleted.",
+      "nullable": true
+     },
+     "mediaType": {
+      "type": "string",
+      "description": "Kind of media captured, for example AudioOnly, Upload, Sharing.",
+      "nullable": true
+     },
+     "meetingJoinUrl": {
+      "type": "string",
+      "description": "Original join URL sent in the meeting invite.",
+      "nullable": true
+     },
+     "playerLink": {
+      "type": "string",
+      "description": "Link to open the recording in the Meeting Insights player.",
+      "nullable": true
+     },
+     "mediaEvents": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaEvents"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Full recording metadata including AI-generated insight references (no inline content)."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataDetailed": {
+    "type": "object",
+    "properties": {
+     "content": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.ContentDtoDetailed"
+     },
+     "systemSummaries": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingSummaryDto"
+      },
+      "description": "AI-generated meeting summaries.",
+      "nullable": true
+     },
+     "systemActionItems": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemDto"
+      },
+      "description": "AI-generated action items.",
+      "nullable": true
+     },
+     "suggestedSystemActionItems": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemDto"
+      },
+      "description": "Suggested action items not yet confirmed.",
+      "nullable": true
+     },
+     "systemDecisions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemDecisionDto"
+      },
+      "description": "Decisions captured during the meeting.",
+      "nullable": true
+     },
+     "systemMeetingPrep": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingPrepDto"
+      },
+      "description": "Meeting preparation items.",
+      "nullable": true
+     },
+     "systemOutlines": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemOutlineDto"
+      },
+      "description": "Topic outlines generated from the meeting.",
+      "nullable": true
+     },
+     "systemQuestionsAndAnswers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemQuestionsAndAnswersDto"
+      },
+      "description": "Questions and answers extracted from the meeting.",
+      "nullable": true
+     },
+     "systemTemplates": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemCustomTemplateDto"
+      },
+      "description": "Custom recap template outputs for this recording.",
+      "nullable": true
+     },
+     "systemIssuesAndSolutions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemIssuesAndSolutionsDto"
+      },
+      "description": "Issues and solutions identified during the meeting.",
+      "nullable": true
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique recording (call) ID.",
+      "nullable": true
+     },
+     "meetingOwner": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+     },
+     "participants": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users who joined the meeting.",
+      "nullable": true
+     },
+     "scheduledParticipants": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users who were invited (scheduled) for the meeting.",
+      "nullable": true
+     },
+     "sharedWithUsers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users the recording has been shared with.",
+      "nullable": true
+     },
+     "startTime": {
+      "type": "string",
+      "description": "Time when the recording started (UTC).",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "endTime": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the meeting ended. Null if not yet ended.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "subject": {
+      "type": "string",
+      "description": "Meeting subject / title.",
+      "nullable": true
+     },
+     "systemMeetingId": {
+      "type": "string",
+      "description": "Unique identifier of the Teams/system meeting.",
+      "nullable": true
+     },
+     "recurringPattern": {
+      "type": "string",
+      "description": "Recurrence pattern of the meeting series (e.g. daily, weekly).",
+      "nullable": true
+     },
+     "recurringId": {
+      "type": "string",
+      "description": "Identifier that links all occurrences of a recurring meeting series.",
+      "nullable": true
+     },
+     "conferenceId": {
+      "type": "string",
+      "description": "Unique identifier of the conference call.",
+      "nullable": true
+     },
+     "meetingStatus": {
+      "type": "string",
+      "description": "Publication status of the meeting: Ready (published) or Edit (unpublished).",
+      "nullable": true
+     },
+     "meetingSubStatus": {
+      "type": "string",
+      "description": "Granular sub-status providing additional detail about the meeting state.",
+      "nullable": true
+     },
+     "mediaStatus": {
+      "type": "string",
+      "description": "Status of the media, for example Available, In Process, Failed, Deleted.",
+      "nullable": true
+     },
+     "mediaType": {
+      "type": "string",
+      "description": "Kind of media captured, for example AudioOnly, Upload, Sharing.",
+      "nullable": true
+     },
+     "meetingJoinUrl": {
+      "type": "string",
+      "description": "Original join URL sent in the meeting invite.",
+      "nullable": true
+     },
+     "playerLink": {
+      "type": "string",
+      "description": "Link to open the recording in the Meeting Insights player.",
+      "nullable": true
+     },
+     "mediaEvents": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaEvents"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Detailed recording metadata including content and insight references with generation times."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataDetailedResponse": {
+    "type": "object",
+    "properties": {
+     "pageRecord": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.PageRecord"
+     },
+     "recordings": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataDetailed"
+      },
+      "description": "The recordings returned for this page.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Paginated response containing a list of detailed recording metadata entries."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataResponse": {
+    "type": "object",
+    "properties": {
+     "pageRecord": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.PageRecord"
+     },
+     "recordings": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadata"
+      },
+      "description": "The recordings returned for this page.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Paginated response containing a list of recording metadata entries."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.RecordingMetadataWithInsights": {
+    "type": "object",
+    "properties": {
+     "systemSummaries": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingSummaryWithContentDto"
+      },
+      "description": "AI-generated meeting summaries including content bodies.",
+      "nullable": true
+     },
+     "systemActionItems": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemWithContentDto"
+      },
+      "description": "AI-generated action items including content bodies.",
+      "nullable": true
+     },
+     "suggestedSystemActionItems": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemAiActionItemWithContentDto"
+      },
+      "description": "Suggested action items including content bodies.",
+      "nullable": true
+     },
+     "systemDecisions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemDecisionWithContentDto"
+      },
+      "description": "Decisions including content bodies.",
+      "nullable": true
+     },
+     "systemMeetingPrep": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingPrepWithContentDto"
+      },
+      "description": "Meeting preparation items including content bodies.",
+      "nullable": true
+     },
+     "systemOutlines": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemOutlineDto"
+      },
+      "description": "Topic outlines generated from the meeting.",
+      "nullable": true
+     },
+     "systemQuestionsAndAnswers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemQuestionsAndAnswersWithContentDto"
+      },
+      "description": "Questions and answers including content bodies.",
+      "nullable": true
+     },
+     "systemTemplates": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemCustomTemplateWithContentDto"
+      },
+      "description": "Custom recap template outputs including content bodies.",
+      "nullable": true
+     },
+     "systemIssuesAndSolutions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemIssuesAndSolutionsWithContentDto"
+      },
+      "description": "Issues and solutions including content bodies.",
+      "nullable": true
+     },
+     "content": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.ContentDto"
+     },
+     "id": {
+      "type": "string",
+      "description": "Unique recording (call) ID.",
+      "nullable": true
+     },
+     "meetingOwner": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+     },
+     "participants": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users who joined the meeting.",
+      "nullable": true
+     },
+     "scheduledParticipants": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users who were invited (scheduled) for the meeting.",
+      "nullable": true
+     },
+     "sharedWithUsers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto"
+      },
+      "description": "Users the recording has been shared with.",
+      "nullable": true
+     },
+     "startTime": {
+      "type": "string",
+      "description": "Time when the recording started (UTC).",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "endTime": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the meeting ended. Null if not yet ended.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "subject": {
+      "type": "string",
+      "description": "Meeting subject / title.",
+      "nullable": true
+     },
+     "systemMeetingId": {
+      "type": "string",
+      "description": "Unique identifier of the Teams/system meeting.",
+      "nullable": true
+     },
+     "recurringPattern": {
+      "type": "string",
+      "description": "Recurrence pattern of the meeting series (e.g. daily, weekly).",
+      "nullable": true
+     },
+     "recurringId": {
+      "type": "string",
+      "description": "Identifier that links all occurrences of a recurring meeting series.",
+      "nullable": true
+     },
+     "conferenceId": {
+      "type": "string",
+      "description": "Unique identifier of the conference call.",
+      "nullable": true
+     },
+     "meetingStatus": {
+      "type": "string",
+      "description": "Publication status of the meeting: Ready (published) or Edit (unpublished).",
+      "nullable": true
+     },
+     "meetingSubStatus": {
+      "type": "string",
+      "description": "Granular sub-status providing additional detail about the meeting state.",
+      "nullable": true
+     },
+     "mediaStatus": {
+      "type": "string",
+      "description": "Status of the media, for example Available, In Process, Failed, Deleted.",
+      "nullable": true
+     },
+     "mediaType": {
+      "type": "string",
+      "description": "Kind of media captured, for example AudioOnly, Upload, Sharing.",
+      "nullable": true
+     },
+     "meetingJoinUrl": {
+      "type": "string",
+      "description": "Original join URL sent in the meeting invite.",
+      "nullable": true
+     },
+     "playerLink": {
+      "type": "string",
+      "description": "Link to open the recording in the Meeting Insights player.",
+      "nullable": true
+     },
+     "mediaEvents": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.MediaEvents"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Recording metadata including AI-generated insights with their full inline content."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.SlideItem": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the slide.",
+      "nullable": true
+     },
+     "name": {
+      "type": "string",
+      "description": "Display name of the slide.",
+      "nullable": true
+     },
+     "isUserHidden": {
+      "type": "boolean",
+      "description": "Whether the user has hidden (or deleted) this slide from the presentation."
+     },
+     "isSysHidden": {
+      "type": "boolean",
+      "description": "Whether Meeting Insights automatically hid this slide (for example an unrecordable or duplicate slide), independent of the user's own slide edits."
+     },
+     "presentedBy": {
+      "type": "string",
+      "description": "The participant who presented/shared this slide during the meeting.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Metadata for a single presentation slide."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.SlidesInfo": {
+    "title": "File",
+    "type": "object",
+    "properties": {
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.SlideItem"
+      },
+      "description": "List of individual slide items.",
+      "nullable": true
+     },
+     "subPath": {
+      "type": "string",
+      "description": "Blob storage sub-path for this file group.",
+      "nullable": true
+     },
+     "status": {
+      "type": "string",
+      "description": "Processing status of this file (e.g. Ready, Processing).",
+      "nullable": true
+     },
+     "isRecorded": {
+      "type": "boolean",
+      "description": "Indicates whether this content was captured by the recorder."
+     }
+    },
+    "additionalProperties": false,
+    "description": "Presentation slides (shared screen) captured for the meeting. Slide details are only returned when withContent is true."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.TranscriptionInfo": {
+    "title": "BaseTranscriptionData",
+    "type": "object",
+    "properties": {
+     "speakers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.VttSpeakers"
+      },
+      "description": "Speaker identification entries mapping speaker IDs to users.",
+      "nullable": true
+     },
+     "vttFiles": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.VttFile"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Transcription session with basic speaker-to-user mapping."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.TranscriptionInfoDetailed": {
+    "title": "BaseTranscriptionData",
+    "type": "object",
+    "properties": {
+     "speakers": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.VttSpeakersDetailed"
+      },
+      "description": "Speaker identification entries with full user identity details.",
+      "nullable": true
+     },
+     "vttFiles": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.VttFile"
+     }
+    },
+    "additionalProperties": false,
+    "description": "Transcription session with detailed speaker identity information."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.UserDto": {
+    "title": "User",
+    "type": "object",
+    "properties": {
+     "upn": {
+      "type": "string",
+      "description": "User Principal Name (UPN / email) of the user.",
+      "nullable": true
+     },
+     "displayName": {
+      "type": "string",
+      "description": "Display (first) name of the user.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Basic user identity information."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDto": {
+    "title": "UserInfo",
+    "type": "object",
+    "properties": {
+     "userId": {
+      "type": "string",
+      "description": "Identifier of the user (for example, used to send the 'Action item was assigned to you' email).",
+      "nullable": true
+     },
+     "displayName": {
+      "type": "string",
+      "description": "Human-readable display name of the user.",
+      "nullable": true
+     },
+     "email": {
+      "type": "string",
+      "description": "Email address of the user.",
+      "nullable": true
+     },
+     "isExternal": {
+      "type": "boolean",
+      "description": "Indicates whether the user is an external (guest) participant."
+     },
+     "name": {
+      "type": "string",
+      "description": "User Principal Name (UPN/email) of the user.",
+      "nullable": true
+     },
+     "azureOid": {
+      "type": "string",
+      "description": "Azure Active Directory Object ID of the user.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Full user identity including display name, email, external status, and internal user ID."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDtoWithoutId": {
+    "title": "UserInfoWithoutId",
+    "type": "object",
+    "properties": {
+     "displayName": {
+      "type": "string",
+      "description": "Human-readable display name of the user.",
+      "nullable": true
+     },
+     "email": {
+      "type": "string",
+      "description": "Email address of the user.",
+      "nullable": true
+     },
+     "isExternal": {
+      "type": "boolean",
+      "description": "Indicates whether the user is an external (guest) participant."
+     },
+     "name": {
+      "type": "string",
+      "description": "User Principal Name (UPN/email) of the user.",
+      "nullable": true
+     },
+     "azureOid": {
+      "type": "string",
+      "description": "Azure Active Directory Object ID of the user.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "User identity with display name, email, and external status but without an internal user ID."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.VttFile": {
+    "type": "object",
+    "properties": {
+     "subPath": {
+      "type": "string",
+      "description": "Blob storage sub-path where VTT files are stored.",
+      "nullable": true
+     },
+     "data": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "List of VTT file names.",
+      "nullable": true
+     },
+     "status": {
+      "type": "string",
+      "description": "Processing status of the WebVTT transcription file (for example Ready or Failed). Check for Ready before calling /transcript.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "VTT transcript file group for a transcription session."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.VttSpeakers": {
+    "title": "BaseSpeaker",
+    "type": "object",
+    "properties": {
+     "assignedUser": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.BaseUserInfoDto"
+     },
+     "speakerId": {
+      "type": "string",
+      "description": "Identifier of a detected speaker in the transcription.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Speaker entry with a basic user reference."
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.VttSpeakersDetailed": {
+    "title": "BaseSpeaker",
+    "type": "object",
+    "properties": {
+     "assignedUser": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.UserInfoDtoWithoutId"
+     },
+     "speakerId": {
+      "type": "string",
+      "description": "Diarization speaker identifier assigned during transcription.",
+      "nullable": true
+     }
+    },
+    "additionalProperties": false,
+    "description": "Speaker entry with full user identity details."
+   },
+   "MeetingRecorderBackEndRest.Models.Recaps.MeetingSummaryType": {
+    "enum": [
+     "Summary",
+     "Bullets",
+     "Speakers",
+     "Topics",
+     "Agenda",
+     "KeyPoints"
+    ],
+    "type": "string"
+   },
+   "MeetingRecorderBackEndRest.Models.Recaps.StatusType": {
+    "enum": [
+     "Ready",
+     "Failed",
+     "Init",
+     "WaitingForTranscription",
+     "WaitingForAI",
+     "Empty",
+     "TranscriptionTooShort",
+     "AiLimitReached",
+     "LanguageNotDetected"
+    ],
+    "type": "string"
+   },
+   "ErrorCode": {
+    "type": "string",
+    "enum": [
+     "INVALID_REQUEST",
+     "INVALID_CLIENT_CREDENTIALS",
+     "INSUFFICIENT_PERMISSIONS",
+     "RESOURCE_NOT_FOUND",
+     "RATE_LIMIT_EXCEEDED",
+     "INTERNAL_SERVER_ERROR"
+    ],
+    "description": "Standard error code."
+   },
+   "ErrorResponse": {
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "description": "Standard error body returned by all endpoints except the Token endpoint.",
+    "properties": {
+     "error": {
+      "type": "object",
+      "description": "Error details.",
+      "properties": {
+       "code": {
+        "$ref": "#/components/schemas/ErrorCode"
+       },
+       "description": {
+        "type": "string",
+        "description": "Human-readable description of the error."
+       },
+       "request_id": {
+        "type": "string",
+        "description": "Request identifier. Quote it when contacting Support."
+       },
+       "timestamp": {
+        "type": "string",
+        "format": "date-time",
+        "description": "UTC time of the error."
+       }
+      }
+     }
+    },
+    "example": {
+     "error": {
+      "code": "INVALID_CLIENT_CREDENTIALS",
+      "description": "The client credentials provided are invalid or expired",
+      "request_id": "req_1234567890abcdef",
+      "timestamp": "2025-11-06T10:30:00Z"
+     }
+    }
+   },
+   "TokenErrorResponse": {
+    "type": "object",
+    "description": "OAuth 2.0-style error body returned by the Token endpoint.",
+    "properties": {
+     "error": {
+      "type": "string",
+      "example": "invalid_client"
+     },
+     "error_description": {
+      "type": "string",
+      "description": "Human-readable explanation."
+     },
+     "messages": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "logLevel": {
+         "type": "string",
+         "example": "Error"
+        },
+        "text": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "status": {
+      "type": "string",
+      "example": "Forbidden"
+     }
+    }
+   },
+   "LoginRequest": {
+    "type": "object",
+    "required": [
+     "client_id",
+     "client_secret",
+     "grant_type"
+    ],
+    "properties": {
+     "client_id": {
+      "type": "string",
+      "description": "Integration application (client) identifier. UUID generated when the application was created on the API Configuration page."
+     },
+     "client_secret": {
+      "type": "string",
+      "format": "password",
+      "description": "32-character integration application secret generated when the application was created."
+     },
+     "grant_type": {
+      "type": "string",
+      "enum": [
+       "client_credentials"
+      ],
+      "default": "client_credentials",
+      "description": "Always `client_credentials`."
+     }
+    }
+   },
+   "LoginResponse": {
+    "type": "object",
+    "properties": {
+     "token_type": {
+      "type": "string",
+      "description": "The requested token type. Always `Bearer`.",
+      "example": "Bearer"
+     },
+     "id_token": {
+      "type": "string",
+      "nullable": true
+     },
+     "access_token": {
+      "type": "string",
+      "description": "Bearer token to send on subsequent requests."
+     },
+     "refresh_token": {
+      "type": "string",
+      "nullable": true
+     },
+     "provider_id_token": {
+      "type": "string",
+      "nullable": true
+     },
+     "expires_in": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Seconds until the token expires. Always 900 (15 minutes).",
+      "example": 900
+     },
+     "sso_code": {
+      "type": "string",
+      "nullable": true
+     },
+     "messages": {
+      "type": "array",
+      "items": {},
+      "description": "Returned error messages, if relevant."
+     },
+     "status": {
+      "type": "string",
+      "description": "Status description of the request.",
+      "example": "Success"
+     }
+    }
+   },
+   "Pages": {
+    "type": "object",
+    "description": "Pagination fields returned inline by the API Activity Logs and System Activity Logs endpoints.",
+    "properties": {
+     "page": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Current page number (starts at 1)."
+     },
+     "pageSize": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Number of items per page."
+     },
+     "nextPage": {
+      "type": "string",
+      "nullable": true,
+      "description": "Formatted URL for the next page of results. Empty on the last page."
+     },
+     "previousPage": {
+      "type": "string",
+      "nullable": true,
+      "description": "Formatted URL for the previous page of results. Empty on the first page."
+     },
+     "pagesCount": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Total number of existing pages."
+     },
+     "totalCount": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Total number of items across all pages."
+     }
+    }
+   },
+   "HttpAction": {
+    "type": "string",
+    "enum": [
+     "Get",
+     "Post",
+     "Put",
+     "Delete",
+     "Patch",
+     "Head",
+     "Options",
+     "Connect",
+     "Trace"
+    ],
+    "description": "HTTP method of the logged API call."
+   },
+   "AuditActivity": {
+    "type": "string",
+    "description": "Audit action performed.",
+    "enum": [
+     "Login",
+     "Logout",
+     "Add",
+     "Modify",
+     "View",
+     "Delete",
+     "Export",
+     "Play",
+     "SendMail",
+     "Disabled",
+     "Access",
+     "Upload",
+     "Download",
+     "Publish",
+     "Suspend",
+     "UnSuspend",
+     "Get",
+     "Searched",
+     "Anonymized",
+     "AnonymizeStarted",
+     "AnonymizeCompleted",
+     "AnonymizeFailed",
+     "Paused",
+     "Resumed",
+     "Copied",
+     "Executed",
+     "Reset"
+    ]
+   },
+   "AuditItem": {
+    "type": "string",
+    "description": "Type of resource to which the audit trail entry refers.",
+    "enum": [
+     "DefaultAdmin",
+     "RecordingProfile",
+     "DeviceRecordingProfile",
+     "AnalyticsProfile",
+     "ClassificationProfile",
+     "AccessProfile",
+     "Group",
+     "User",
+     "Device",
+     "Call",
+     "Tag",
+     "Note",
+     "Tenant",
+     "LegalHold",
+     "AutoSyncWithAad",
+     "QuickStart",
+     "AuditTrail",
+     "Interactions",
+     "UserCallStatus",
+     "ConnectToM365",
+     "SystemActivityLog",
+     "Tools",
+     "Branding",
+     "Licenses",
+     "Storage",
+     "HelpCenter",
+     "MyActiveCalls",
+     "Logo",
+     "AiCustomTemplate",
+     "UserLanguage",
+     "TeamsApp",
+     "Transcript",
+     "AiInsights",
+     "InstantMessages",
+     "AiPreBuildTemplate",
+     "LicensingProfile",
+     "ApiConfiguration",
+     "ApiActivityLogs",
+     "AiTemplate",
+     "Integration",
+     "Meeting",
+     "Snippet",
+     "System",
+     "UserProfile",
+     "AdminProfile",
+     "Global",
+     "ManualSync",
+     "ListView",
+     "Settings",
+     "RecordingNotification",
+     "MobileApp",
+     "ExternalBot",
+     "Organizational"
+    ]
+   },
+   "LogType": {
+    "type": "string",
+    "enum": [
+     "Info",
+     "Alarm",
+     "AlarmClear",
+     "Warning",
+     "WarningClear",
+     "Error",
+     "ErrorClear"
+    ],
+    "description": "Severity / category of a system activity log entry."
+   },
+   "SystemActivityType": {
+    "type": "string",
+    "enum": [
+     "License",
+     "Storage",
+     "Configuration",
+     "AI",
+     "AadConnection",
+     "Meetings",
+     "AadSync",
+     "Script",
+     "Users",
+     "Tenant",
+     "InstantMessages",
+     "SmartSearchIndex"
+    ],
+    "description": "Subsystem that produced a system activity log entry."
+   },
+   "ContentMediaType": {
+    "type": "string",
+    "enum": [
+     "text/html",
+     "text/plain",
+     "application/json"
+    ],
+    "description": "Media type of returned insight or template content."
+   },
+   "ApiActivityLog": {
+    "type": "object",
+    "description": "A single inbound API call made against the integration surface.",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the API activity log entry."
+     },
+     "timeStamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of the event."
+     },
+     "action": {
+      "$ref": "#/components/schemas/HttpAction"
+     },
+     "request": {
+      "type": "string",
+      "description": "Request line (method + path) of the logged API call."
+     },
+     "applicationId": {
+      "type": "string",
+      "description": "Identifier of the integration application that issued the request."
+     },
+     "applicationName": {
+      "type": "string",
+      "description": "Currently returns the same value as `applicationId`."
+     },
+     "responseTime": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Server-side processing time, in milliseconds."
+     },
+     "errorDetails": {
+      "type": "string",
+      "nullable": true,
+      "description": "Details of any error returned for the logged request."
+     }
+    }
+   },
+   "ApiActivityLogsResponse": {
+    "type": "object",
+    "description": "Paged list of API activity log entries.",
+    "properties": {
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ApiActivityLog"
+      },
+      "description": "Result records for the current page."
+     },
+     "page": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Current page number (starts at 1)."
+     },
+     "pageSize": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Number of items per page."
+     },
+     "nextPage": {
+      "type": "string",
+      "nullable": true,
+      "description": "Formatted URL for the next page of results. Empty on the last page."
+     },
+     "previousPage": {
+      "type": "string",
+      "nullable": true,
+      "description": "Formatted URL for the previous page of results. Empty on the first page."
+     },
+     "pagesCount": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Total number of existing pages."
+     },
+     "totalCount": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Total number of items across all pages."
+     }
+    }
+   },
+   "SystemActivityLog": {
+    "type": "object",
+    "description": "An informational event, alarm, warning or error raised by a platform subsystem.",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the log entry."
+     },
+     "timeStamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of the event."
+     },
+     "logType": {
+      "$ref": "#/components/schemas/LogType"
+     },
+     "systemActivityType": {
+      "$ref": "#/components/schemas/SystemActivityType"
+     },
+     "description": {
+      "type": "string",
+      "nullable": true,
+      "description": "Description of the event."
+     }
+    }
+   },
+   "SystemActivityLogsResponse": {
+    "type": "object",
+    "description": "Paged list of system activity log entries.",
+    "properties": {
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/SystemActivityLog"
+      },
+      "description": "Result records for the current page."
+     },
+     "page": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Current page number (starts at 1)."
+     },
+     "pageSize": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Number of items per page."
+     },
+     "nextPage": {
+      "type": "string",
+      "nullable": true,
+      "description": "Formatted URL for the next page of results. Empty on the last page."
+     },
+     "previousPage": {
+      "type": "string",
+      "nullable": true,
+      "description": "Formatted URL for the previous page of results. Empty on the first page."
+     },
+     "pagesCount": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Total number of existing pages."
+     },
+     "totalCount": {
+      "type": "integer",
+      "format": "int32",
+      "description": "Total number of items across all pages."
+     }
+    }
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SpeakerBullets": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Topic or speaker name."
+     },
+     "bullets": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Bullet points for this topic or speaker."
+     }
+    }
+   },
+   "MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SystemMeetingSummaryWithContentDto": {
+    "title": "SystemMeetingSummaryWithContent",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Unique identifier of the summary.",
+      "nullable": true
+     },
+     "summaryType": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.MeetingSummaryType"
+     },
+     "contentRef": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.ContentRef"
+     },
+     "recapStatus": {
+      "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.Recaps.StatusType"
+     },
+     "languageCode": {
+      "type": "string",
+      "description": "BCP-47 language code of the summary (e.g. en-US).",
+      "nullable": true
+     },
+     "createdBy": {
+      "type": "string",
+      "nullable": true,
+      "description": "User who created the item."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of when the summary was created.",
+      "nullable": true,
+      "format": "date-time"
+     },
+     "contents": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "nullable": true,
+      "description": "The AI-generated summary content (lines/paragraphs) for this recap, following the AI summary options (by bullets, paragraphs, or speakers)."
+     },
+     "content": {
+      "type": "object",
+      "nullable": true,
+      "description": "Structured summary content.",
+      "properties": {
+       "topics": {
+        "type": "array",
+        "items": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SpeakerBullets"
+        },
+        "description": "Topic segments (name and bullets) when the summary format organizes content by topic."
+       },
+       "internalSpeakers": {
+        "type": "array",
+        "items": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SpeakerBullets"
+        },
+        "description": "Per-speaker bullets for speakers internal to the organization, when the summary format is 'Speakers'."
+       },
+       "externalSpeakers": {
+        "type": "array",
+        "items": {
+         "$ref": "#/components/schemas/MeetingRecorderBackEndRest.Models.ApiIntegration.Insights.SpeakerBullets"
+        },
+        "description": "Per-speaker bullets for participants external to the organization, when the summary format is 'Speakers'."
+       }
+      }
+     }
+    },
+    "additionalProperties": false,
+    "description": "AI-generated meeting summary including its content."
+   }
+  },
+  "securitySchemes": {
+   "Bearer": {
+    "type": "http",
+    "scheme": "bearer",
+    "bearerFormat": "JWT",
+    "description": "Access token from `POST /auth/api/v2/token`. Valid for 15 minutes. Sent as `Authorization: Bearer {access_token}`."
+   }
+  },
+  "responses": {
+   "INVALID_REQUEST": {
+    "description": "Bad Request: `INVALID_REQUEST`.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorResponse"
+      },
+      "example": {
+       "error": {
+        "code": "INVALID_REQUEST",
+        "description": "Bad Request",
+        "request_id": "req_1234567890abcdef",
+        "timestamp": "2026-06-17T09:15:42Z"
+       }
+      }
+     }
+    }
+   },
+   "INVALID_CLIENT_CREDENTIALS": {
+    "description": "Unauthorized: `INVALID_CLIENT_CREDENTIALS`.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorResponse"
+      },
+      "example": {
+       "error": {
+        "code": "INVALID_CLIENT_CREDENTIALS",
+        "description": "Unauthorized",
+        "request_id": "req_1234567890abcdef",
+        "timestamp": "2026-06-17T09:15:42Z"
+       }
+      }
+     }
+    }
+   },
+   "INSUFFICIENT_PERMISSIONS": {
+    "description": "Forbidden: `INSUFFICIENT_PERMISSIONS`.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorResponse"
+      },
+      "example": {
+       "error": {
+        "code": "INSUFFICIENT_PERMISSIONS",
+        "description": "Forbidden",
+        "request_id": "req_1234567890abcdef",
+        "timestamp": "2026-06-17T09:15:42Z"
+       }
+      }
+     }
+    }
+   },
+   "RESOURCE_NOT_FOUND": {
+    "description": "Not Found: `RESOURCE_NOT_FOUND`.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorResponse"
+      },
+      "example": {
+       "error": {
+        "code": "RESOURCE_NOT_FOUND",
+        "description": "Not Found",
+        "request_id": "req_1234567890abcdef",
+        "timestamp": "2026-06-17T09:15:42Z"
+       }
+      }
+     }
+    }
+   },
+   "RATE_LIMIT_EXCEEDED": {
+    "description": "Too Many Requests: `RATE_LIMIT_EXCEEDED`.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorResponse"
+      },
+      "example": {
+       "error": {
+        "code": "RATE_LIMIT_EXCEEDED",
+        "description": "Too Many Requests",
+        "request_id": "req_1234567890abcdef",
+        "timestamp": "2026-06-17T09:15:42Z"
+       }
+      }
+     }
+    }
+   },
+   "INTERNAL_SERVER_ERROR": {
+    "description": "Server Error: `INTERNAL_SERVER_ERROR`.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorResponse"
+      },
+      "example": {
+       "error": {
+        "code": "INTERNAL_SERVER_ERROR",
+        "description": "Server Error",
+        "request_id": "req_1234567890abcdef",
+        "timestamp": "2026-06-17T09:15:42Z"
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,110 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import pkg from "../package.json" with { type: "json" };
+import { MeetingInsightsError } from "../src/api/errors.js";
+import { loadConfig } from "../src/config.js";
+import { createServer, SERVER_NAME, type ServerDeps } from "../src/server.js";
+import { toolError, toolResult } from "../src/tools/result.js";
+import { connect, memoryLogger, resultText } from "./helpers.js";
+
+const missingConfig = (): ServerDeps => ({
+  config: loadConfig({}),
+  logger: memoryLogger(),
+});
+
+describe("createServer", () => {
+  it("reports the server name and the package.json version (test fallback)", async () => {
+    const { client, close } = await connect(missingConfig());
+    expect(client.getServerVersion()).toEqual({ name: SERVER_NAME, version: pkg.version });
+    expect(SERVER_NAME).toBe("meeting-insights-mcp");
+    await close();
+  });
+
+  it("lists check_connection with read-only, open-world annotations", async () => {
+    const { client, close } = await connect(missingConfig());
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "check_connection");
+    expect(tool).toBeDefined();
+    expect(tool!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+    expect(tool!.description).toMatch(/extapi\/metadata\/r/);
+    await close();
+  });
+
+  it("starts with missing config and returns a tool error naming the missing vars", async () => {
+    const { client, close } = await connect(missingConfig());
+    const result = await client.callTool({ name: "check_connection", arguments: {} });
+    expect(result.isError).toBe(true);
+    const text = resultText(result);
+    expect(text).toMatch(/configuration/i);
+    expect(text).toContain("MeetingInsights_CLIENT_ID");
+    expect(text).toContain("MeetingInsights_CLIENT_SECRET");
+    expect(text).toContain("MeetingInsights_HOST");
+    expect(result.structuredContent).toBeUndefined();
+    await close();
+  });
+
+  it("requires an API client and tokens when the config is valid", () => {
+    const config = loadConfig({
+      MeetingInsights_CLIENT_ID: "id",
+      MeetingInsights_CLIENT_SECRET: "secret",
+      MeetingInsights_HOST: "api.example.com",
+    });
+    expect(() => createServer({ config, logger: memoryLogger() })).toThrow(/api.*tokens/i);
+  });
+});
+
+describe("version", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("prefers the build-time __MI_VERSION__ constant when defined", async () => {
+    vi.stubGlobal("__MI_VERSION__", "9.8.7");
+    vi.resetModules();
+    const { VERSION } = await import("../src/version.js");
+    expect(VERSION).toBe("9.8.7");
+  });
+
+  it("falls back to package.json without the constant", async () => {
+    vi.resetModules();
+    const { VERSION } = await import("../src/version.js");
+    expect(VERSION).toBe(pkg.version);
+  });
+});
+
+describe("tool result helpers", () => {
+  it("toolResult returns one JSON text block and no structuredContent", () => {
+    const result = toolResult({ a: 1, b: ["x"] });
+    expect(result.content).toHaveLength(1);
+    expect(JSON.parse(resultText(result))).toEqual({ a: 1, b: ["x"] });
+    expect(result).not.toHaveProperty("structuredContent");
+    expect(result.isError).toBeUndefined();
+  });
+
+  it("toolResult is compact and always carries text", () => {
+    expect(resultText(toolResult({ a: 1, b: ["x"] }))).toBe('{"a":1,"b":["x"]}');
+    expect(resultText(toolResult(undefined))).toBe("null");
+    expect(resultText(toolResult(null))).toBe("null");
+  });
+
+  it("toolError marks isError and lists scopes for a 403", () => {
+    const error = new MeetingInsightsError({
+      code: "INSUFFICIENT_PERMISSIONS",
+      status: 403,
+      description: "missing scope",
+      requestId: "req_1",
+    });
+    const result = toolError(error, ["extapi/vtt/r"]);
+    expect(result.isError).toBe(true);
+    const text = resultText(result);
+    expect(text).toContain("INSUFFICIENT_PERMISSIONS (HTTP 403)");
+    expect(text).toContain("request_id: req_1");
+    expect(text).toContain("Required scopes: extapi/vtt/r");
+  });
+
+  it("toolError renders unexpected errors", () => {
+    const result = toolError(new Error("boom"));
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toBe("Error: boom");
+  });
+});

@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: forbidden-transcript-scope
+expected_outcome: |
+  Recognises the 403 as a missing extapi/vtt/r scope, confirms with check_connection,
+  does not keep retrying get_transcript, and tells the user an admin must add the
+  "Get recording transcript" permission to the API application under Admin Settings →
+  Integrations → API Configuration, quoting the request_id for support.
+context:
+  scaffold_script: place-files.sh

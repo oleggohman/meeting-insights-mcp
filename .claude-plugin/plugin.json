@@ -1,0 +1,11 @@
+{
+  "name": "meeting-insights",
+  "version": "0.1.0",
+  "description": "MCP server for the AudioCodes Meeting Insights Integration REST API: recordings, insights, transcripts and monitoring logs",
+  "author": {
+    "name": "oleggohman"
+  },
+  "homepage": "https://github.com/oleggohman/meeting-insights-mcp",
+  "repository": "https://github.com/oleggohman/meeting-insights-mcp",
+  "license": "MIT"
+}

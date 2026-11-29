@@ -1,0 +1,86 @@
+{
+  "note": "Simulated meeting-insights MCP tool results. All data is fictional.",
+  "list_recordings": {
+    "pageRecord": {
+      "page": 0,
+      "pageSize": 10,
+      "pagesCount": 1,
+      "totalCount": 2,
+      "nextPage": null
+    },
+    "recordings": [
+      {
+        "id": "rec-111",
+        "subject": "Daily standup",
+        "startTime": "2026-11-24T08:00:00Z"
+      },
+      {
+        "id": "rec-222",
+        "subject": "Q3 roadmap sync",
+        "startTime": "2026-11-24T13:00:00Z"
+      }
+    ]
+  },
+  "get_recording_insights(rec-222)": {
+    "id": "rec-222",
+    "subject": "Q3 roadmap sync",
+    "systemSummaries": [
+      {
+        "id": "sum-1",
+        "summaryType": "Bullets",
+        "recapStatus": "Ready",
+        "languageCode": "en-US",
+        "contents": [
+          "The team agreed the Q3 roadmap focuses on the billing migration and mobile offline mode.",
+          "Analytics v2 moves to Q4."
+        ]
+      }
+    ],
+    "systemDecisions": [
+      {
+        "id": "dec-1",
+        "content": "1. Billing migration is the top Q3 priority. 2. Analytics v2 is deferred to Q4. 3. Mobile offline mode ships behind a feature flag."
+      }
+    ],
+    "systemActionItems": [
+      {
+        "id": "act-1",
+        "content": "Draft the billing migration plan.",
+        "assignedUsers": [
+          {
+            "displayName": "Alex Example"
+          }
+        ],
+        "dueDate": null,
+        "dueDateText": "end of next week",
+        "isPublished": true
+      }
+    ],
+    "systemTemplates": [
+      {
+        "id": "tpl-out-9",
+        "templateId": "tpl-lib-3",
+        "templateName": "Placeholder Template",
+        "content": "<div><h1>Placeholder recap</h1></div>"
+      }
+    ],
+    "content": {
+      "transcriptionInfo": [
+        {
+          "vttFiles": {
+            "status": "Ready"
+          }
+        }
+      ]
+    }
+  },
+  "get_insight_content(rec-222, sum-1)": {
+    "contentType": "text/plain",
+    "content": "The team agreed the Q3 roadmap focuses on the billing migration and mobile offline mode. Analytics v2 moves to Q4."
+  },
+  "get_insight_content(rec-222, dec-1)": {
+    "contentType": "text/plain",
+    "content": "1. Billing migration is the top Q3 priority. 2. Analytics v2 is deferred to Q4. 3. Mobile offline mode ships behind a feature flag."
+  },
+  "get_transcript(rec-222)": "[00:00:00] Alex Example: Welcome everyone... (42 minutes of transcript)"
+}

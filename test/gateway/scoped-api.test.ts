@@ -4,6 +4,7 @@ import { MeetingInsightsError, parseErrorResponse, toToolError } from "../../src
 import type { Recording, RecordingsPage } from "../../src/api/types.js";
 import { createAccessCache } from "../../src/gateway/access-cache.js";
 import {
+  createDeniedApi,
   createScopedApi,
   isScopedApi,
   NOT_FOUND,
@@ -197,6 +198,25 @@ describe("brand", () => {
     const { api } = fakeApi(STORE);
     const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 10 });
     expect(() => createScopedApi(api, "  ", { cache })).toThrow();
+  });
+});
+
+describe("denied API", () => {
+  it("is branded, frozen and has every method of the scoped API", () => {
+    const denied = createDeniedApi();
+    const { scoped } = setup();
+    expect(isScopedApi(denied)).toBe(true);
+    expect(Object.isFrozen(denied)).toBe(true);
+    expect(Object.keys(denied).sort()).toEqual(Object.keys(scoped).sort());
+  });
+
+  it("refuses every method with NOT_PERMITTED", async () => {
+    const denied = createDeniedApi() as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const name of Object.keys(denied)) {
+      await expect(Promise.resolve().then(() => denied[name]!("x", "y"))).rejects.toBe(
+        NOT_PERMITTED,
+      );
+    }
   });
 });
 

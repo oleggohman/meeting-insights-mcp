@@ -227,3 +227,31 @@ export function createScopedApi(
   Object.defineProperty(scoped, SCOPED_API, { value: true, enumerable: false });
   return Object.freeze(scoped);
 }
+
+/**
+ * A branded API that refuses every method with NOT_PERMITTED and holds no reference to the real
+ * client. Backs the anonymous discovery requests (unsigned `initialize`/`tools/list`), which must
+ * not be able to reach any data.
+ */
+export function createDeniedApi(): MeetingInsightsApi {
+  const refuse = async (): Promise<never> => {
+    throw NOT_PERMITTED;
+  };
+  const denied: MeetingInsightsApi = {
+    listRecordings: refuse,
+    listUserRecordings: refuse,
+    listRecordingsWithInsights: refuse,
+    listUserRecordingsWithInsights: refuse,
+    getRecording: refuse,
+    getRecordingWithInsights: refuse,
+    getInsightContent: refuse,
+    getTemplateContent: refuse,
+    getTranscript: refuse,
+    probeTranscript: refuse,
+    getAuditLogs: refuse,
+    getSystemActivityLogs: refuse,
+    getApiActivityLogs: refuse,
+  };
+  Object.defineProperty(denied, SCOPED_API, { value: true, enumerable: false });
+  return Object.freeze(denied);
+}

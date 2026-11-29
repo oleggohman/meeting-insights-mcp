@@ -7,6 +7,8 @@ import { createHttp } from "../../src/api/http.js";
 import { createLogsApi } from "../../src/api/logs.js";
 import { createRecordingsApi } from "../../src/api/recordings.js";
 import { TokenManager } from "../../src/auth/token-manager.js";
+import { buildDiscoveryDeps } from "../../src/gateway/http.js";
+import { RESOURCE_BASE } from "../../src/resources.js";
 import { connect, GATEWAY_CALLER, gatewayConfig, gatewayDeps, memoryLogger } from "../helpers.js";
 
 const NOW = Date.parse("2026-06-15T12:00:00Z");
@@ -241,6 +243,48 @@ describe("gateway acceptance: logs are unreachable", () => {
       isError?: boolean;
     };
     expect(result.isError).toBe(true);
+    expect(wire.paths).toEqual([]);
+  });
+});
+
+describe("gateway acceptance: the anonymous discovery server reaches no data", () => {
+  it("lists the caller's tools; every tool, resource and prompt read fails without a call", async () => {
+    const { wire, client: callerClient } = await open();
+    const callerTools = (await callerClient.listTools()).tools;
+    await session!.close();
+
+    const config = gatewayConfig();
+    if (!config.ok || config.mode !== "gateway") throw new Error("expected a gateway config");
+    session = await connect(buildDiscoveryDeps({ config, logger: memoryLogger() }));
+    const { client } = session;
+    const { tools } = await client.listTools();
+    expect(tools).toEqual(callerTools);
+    expect(tools).toHaveLength(10);
+
+    // Defence in depth: even if a data call got past the HTTP allowlist, nothing is served.
+    const ID = "rec-own";
+    const ARGS: Record<string, Record<string, unknown>> = {
+      list_user_recordings: { upn: GATEWAY_CALLER },
+      list_user_recordings_with_insights: { upn: GATEWAY_CALLER },
+      get_recording: { id: ID },
+      get_recording_insights: { id: ID },
+      get_insight_content: { id: ID, insightId: `sum_${ID}` },
+      get_template_content: { id: ID, templateId: `tpl_${ID}` },
+      get_transcript: { id: ID },
+    };
+    for (const tool of tools) {
+      const result = (await client.callTool({
+        name: tool.name,
+        arguments: ARGS[tool.name] ?? {},
+      })) as { content: Array<{ text: string }>; isError?: boolean };
+      const text = result.content.map((c) => c.text).join("\n");
+      expect(text).not.toContain("rec-own");
+      expect(text).not.toContain(GATEWAY_CALLER);
+      if (tool.name !== "check_connection") expect(result.isError, tool.name).toBe(true);
+    }
+    await expect(client.readResource({ uri: `${RESOURCE_BASE}/${ID}` })).rejects.toThrow(
+      /not permitted/i,
+    );
     expect(wire.paths).toEqual([]);
   });
 });

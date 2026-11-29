@@ -1,5 +1,6 @@
 // Gateway-mode HTTP server: stateless Streamable HTTP behind LiteLLM, one McpServer per request,
-// bound to the caller identified by the LiteLLM-signed JWT.
+// bound to the caller identified by the LiteLLM-signed JWT. Unsigned requests (LiteLLM's health
+// checks and session handshake) may only discover the server, never reach data.
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -17,13 +18,28 @@ import {
 } from "../server.js";
 import { createAccessCache, type AccessCache } from "./access-cache.js";
 import { AuthError, checkGatewaySecret, type CallerVerifier } from "./auth.js";
-import { createScopedApi } from "./scoped-api.js";
+import { createDeniedApi, createScopedApi, NOT_PERMITTED } from "./scoped-api.js";
 
 /** Header LiteLLM sends only to this server (`static_headers`); blocks replayed tokens. */
 export const GATEWAY_SECRET_HEADER = "x-meetinginsights-gateway-secret";
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const ACCESS_CACHE_TTL_MS = 60_000;
 export const ACCESS_CACHE_MAX_ENTRIES = 500;
+
+/**
+ * The only JSON-RPC methods a request without `Authorization` may carry. LiteLLM sends its health
+ * checks and session handshake unsigned; none of these exposes user data (the gateway tool list
+ * is static and the same for every caller).
+ */
+export const DISCOVERY_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "notifications/initialized",
+  "ping",
+  "tools/list",
+]);
+
+/** Placeholder caller of the anonymous discovery server; deliberately not an email. */
+export const DISCOVERY_CALLER = "anonymous-discovery";
 
 type GatewayConfigResult = Extract<ConfigResult, { ok: true; mode: "gateway" }>;
 
@@ -74,6 +90,50 @@ export function buildRequestDeps(options: {
     access: { mode: "gateway", caller },
     ...(base.now ? { now: base.now } : {}),
   };
+}
+
+/** A token source that never yields a token (the discovery server must not call the API). */
+const DENIED_TOKENS: TokenSource = Object.freeze({
+  getToken: async (): Promise<never> => {
+    throw NOT_PERMITTED;
+  },
+  status: () => ({ hasToken: false as const }),
+});
+
+/**
+ * The deps of an unsigned discovery request: gateway access with a placeholder caller, an API
+ * that refuses everything and no token. Nothing here references the org-wide client.
+ */
+export function buildDiscoveryDeps(options: {
+  config: GatewayConfigResult;
+  logger: Logger;
+}): ServerDeps {
+  return {
+    config: options.config,
+    api: createDeniedApi(),
+    tokens: DENIED_TOKENS,
+    logger: options.logger,
+    access: { mode: "gateway", caller: DISCOVERY_CALLER },
+  };
+}
+
+/**
+ * The method names of a parsed body when every message (a single object or a non-empty batch) is
+ * a request or notification in DISCOVERY_METHODS; otherwise undefined.
+ */
+export function discoveryMethods(parsed: unknown): string[] | undefined {
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  if (messages.length === 0) return undefined;
+  const methods: string[] = [];
+  for (const message of messages) {
+    if (typeof message !== "object" || message === null || Array.isArray(message)) {
+      return undefined;
+    }
+    const method = (message as { method?: unknown }).method;
+    if (typeof method !== "string" || !DISCOVERY_METHODS.has(method)) return undefined;
+    methods.push(method);
+  }
+  return methods;
 }
 
 function sendJson(
@@ -159,13 +219,17 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
       logger.debug("gateway: request rejected", { reason: "gateway secret" });
       return unauthorized(res);
     }
-    let caller: string;
-    try {
-      caller = await verifier(req.headers.authorization);
-    } catch (error) {
-      const reason = error instanceof AuthError ? error.reason : "verification failed";
-      logger.debug("gateway: request rejected", { reason });
-      return unauthorized(res);
+    // A present Authorization header must verify; a bad token never falls back to discovery.
+    const authorization = req.headers.authorization;
+    let caller: string | undefined;
+    if (authorization !== undefined) {
+      try {
+        caller = await verifier(authorization);
+      } catch (error) {
+        const reason = error instanceof AuthError ? error.reason : "verification failed";
+        logger.debug("gateway: request rejected", { reason });
+        return unauthorized(res);
+      }
     }
 
     const body = await readBody(req);
@@ -181,7 +245,20 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
       return sendJson(res, 400, rpcError(-32700, "Parse error"));
     }
 
-    const server = createServer(buildRequestDeps({ config, base: deps, caller, cache, logger }));
+    let requestDeps: ServerDeps;
+    if (caller === undefined) {
+      const methods = discoveryMethods(parsed);
+      if (!methods) {
+        logger.debug("gateway: request rejected", { reason: "missing authorization" });
+        return unauthorized(res);
+      }
+      logger.debug("gateway: anonymous discovery request", { methods });
+      requestDeps = buildDiscoveryDeps({ config, logger });
+    } else {
+      requestDeps = buildRequestDeps({ config, base: deps, caller, cache, logger });
+    }
+
+    const server = createServer(requestDeps);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

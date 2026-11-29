@@ -68,6 +68,8 @@ Settings, all required in gateway mode (startup fails with a clear error naming 
 
 Verification: `Authorization: Bearer <jwt>` → signature against the JWKS (RS256 only; `none`/HS* rejected), `iss` and `aud` exact match, `exp` (and `nbf` if present) with ≤ 60 s clock skew, and a non-empty `email` claim. The caller is `email`, lower-cased and trimmed. Any failure → HTTP 401 with a generic message and `WWW-Authenticate: Bearer`; nothing reaches the tools. JWKS keys are cached and refetched on an unknown `kid` (rate-limited).
 
+**Unsigned discovery (changed after e2e: LiteLLM health checks are unsigned).** LiteLLM's `mcp_jwt_signer` signs only requests with a user context; its server health check and the upstream session handshake carry the `static_headers` (the secret) but no `Authorization`. So a request with a valid secret and *no* `Authorization` header is allowed only if every JSON-RPC message in the body (single or batch) is `initialize`, `notifications/initialized`, `ping` or `tools/list`; anything else → 401. It is served by a per-request server with `access: {mode: "gateway"}`, a non-email placeholder caller, an API whose every method throws `NOT_PERMITTED` and no token, so it returns the same static 10-tool list and cannot reach data. A present `Authorization` header must still verify (no downgrade). Order: secret → token (if present) → body (size limit, 413) → JSON parse (400) → method allowlist (if unsigned).
+
 The existing API key settings (`MeetingInsights_CLIENT_ID`, `_CLIENT_SECRET`, `_HOST`, `_IAM_HOST`, `_TIMEOUT_MS`, `_LOG_LEVEL`) are unchanged and still required/defaulted as today.
 
 ### Access rules in gateway mode (caller = `email`)

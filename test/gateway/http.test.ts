@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -355,6 +355,228 @@ describe("MCP over HTTP", () => {
     expect(bobText).not.toContain("Good morning");
     expect(lookups()).toBe(2);
     expect(fake.calls.filter((c) => c.method === "getTranscript")).toHaveLength(2);
+  });
+});
+
+/**
+ * An API and token source that record every property access: the anonymous discovery path must
+ * not touch either of them at all.
+ */
+function untouchable() {
+  const touched: string[] = [];
+  const trap = (label: string) =>
+    new Proxy(
+      {},
+      {
+        get(_target, property) {
+          touched.push(`${label}.${String(property)}`);
+          return () => {
+            throw new Error("must not be called");
+          };
+        },
+      },
+    );
+  return {
+    api: trap("api") as unknown as MeetingInsightsApi,
+    tokens: trap("tokens") as unknown as typeof tokens,
+    touched,
+  };
+}
+
+async function startUntouchable() {
+  const logger = memoryLogger();
+  const verifier = createCallerVerifier({
+    jwksUrl: await startJwks(),
+    issuer: ISSUER,
+    audience: AUDIENCE,
+  });
+  if (!config.ok || config.mode !== "gateway") throw new Error("unreachable");
+  const fake = untouchable();
+  gateway = await startGatewayServer({
+    config,
+    deps: { api: fake.api, tokens: fake.tokens },
+    verifier,
+    logger,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  return { base: `http://127.0.0.1:${gateway.port}`, logger, touched: fake.touched };
+}
+
+const notification = (method: string) => JSON.stringify({ jsonrpc: "2.0", method });
+
+describe("anonymous discovery (secret, no Authorization)", () => {
+  it("initialize → 200 with a valid initialize result", async () => {
+    const { base, touched } = await startUntouchable();
+    const response = await post(base);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      result: { protocolVersion: string; serverInfo: { name: string }; capabilities: object };
+    };
+    expect(body.result.serverInfo.name).toBe("meeting-insights-mcp");
+    expect(body.result.protocolVersion).toBe("2025-06-18");
+    expect(body.result.capabilities).toHaveProperty("tools");
+    expect(touched).toEqual([]);
+  });
+
+  it("notifications/initialized → 202", async () => {
+    const { base, touched } = await startUntouchable();
+    const response = await post(base, { body: notification("notifications/initialized") });
+    expect(response.status).toBe(202);
+    await response.body?.cancel();
+    expect(touched).toEqual([]);
+  });
+
+  it("ping → 200 with an empty result", async () => {
+    const { base, touched } = await startUntouchable();
+    const response = await post(base, { body: rpc("ping") });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ jsonrpc: "2.0", result: {} });
+    expect(touched).toEqual([]);
+  });
+
+  it("tools/list → exactly the 10 gateway tools an authenticated caller sees", async () => {
+    const { base, touched } = await startUntouchable();
+    const anonymous = await post(base, { body: rpc("tools/list") });
+    expect(anonymous.status).toBe(200);
+    const anonymousTools = ((await anonymous.json()) as { result: { tools: unknown[] } }).result
+      .tools;
+    expect(touched).toEqual([]);
+
+    const signed = await post(base, { token: await sign(ALICE), body: rpc("tools/list") });
+    expect(signed.status).toBe(200);
+    const signedTools = ((await signed.json()) as { result: { tools: unknown[] } }).result.tools;
+
+    expect(anonymousTools).toHaveLength(10);
+    expect(anonymousTools).toEqual(signedTools);
+    const names = (anonymousTools as Array<{ name: string }>).map((t) => t.name);
+    expect(names).not.toContain("get_audit_logs");
+    expect(names).not.toContain("get_system_activity_logs");
+    expect(names).not.toContain("get_api_activity_logs");
+  });
+
+  it("an allowed batch is served", async () => {
+    const { base, touched } = await startUntouchable();
+    const body = JSON.stringify([
+      { jsonrpc: "2.0", id: nextId++, method: "ping" },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+    ]);
+    const response = await post(base, { body });
+    expect(response.status).toBe(200);
+    await response.body?.cancel();
+    expect(touched).toEqual([]);
+  });
+
+  it("any other message → 401 and nothing touched", async () => {
+    const { base, touched } = await startUntouchable();
+    const bodies = [
+      callTool("list_recordings"),
+      callTool("check_connection"),
+      rpc("resources/list"),
+      rpc("resources/read", { uri: "meetinginsights://recording/rec-alice" }),
+      rpc("resources/templates/list"),
+      rpc("prompts/list"),
+      rpc("prompts/get", { name: "meeting_brief", arguments: { id: "rec-alice" } }),
+      rpc("completion/complete"),
+      rpc("unknown/method"),
+      notification("notifications/cancelled"),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: 42 }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "Initialize" }),
+      JSON.stringify("initialize"),
+      JSON.stringify(null),
+      JSON.stringify([]),
+      `[${INITIALIZE()},${callTool("list_recordings")}]`,
+      `[${rpc("ping")},${rpc("resources/list")}]`,
+    ];
+    for (const body of bodies) {
+      const response = await post(base, { body });
+      expect(response.status, body).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      expect(await response.json()).toMatchObject({ error: { message: "unauthorized" } });
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it("no secret, or a bad or expired token, is still 401 for discovery methods", async () => {
+    const { base, touched } = await startUntouchable();
+    const expired = await sign(ALICE, Math.floor(Date.now() / 1000) - 3600);
+    const cases: PostOptions[] = [
+      { secret: null },
+      { secret: "x".repeat(40) },
+      { secret: null, token: await sign(ALICE) },
+      { token: "not-a-jwt" },
+      { token: expired },
+    ];
+    for (const options of cases) {
+      for (const body of [INITIALIZE(), rpc("tools/list"), rpc("ping")]) {
+        const response = await post(base, { ...options, body });
+        expect(response.status).toBe(401);
+        await response.body?.cancel();
+      }
+    }
+    // An empty or non-bearer Authorization header is present, so it must verify.
+    for (const authorization of ["", "Basic abc"]) {
+      const response = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          authorization,
+          [GATEWAY_SECRET_HEADER]: SECRET,
+        },
+        body: rpc("tools/list"),
+      });
+      expect(response.status).toBe(401);
+      await response.body?.cancel();
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it("invalid JSON → 400 after the secret check; without the secret → 401", async () => {
+    const { base } = await startUntouchable();
+    const parse = await post(base, { body: "{not json" });
+    expect(parse.status).toBe(400);
+    expect(await parse.json()).toMatchObject({ error: { code: -32700 } });
+    const noSecret = await post(base, { secret: null, body: "{not json" });
+    expect(noSecret.status).toBe(401);
+    await noSecret.body?.cancel();
+  });
+
+  it("a declared body over 1 MB → 413", async () => {
+    const { base, touched } = await startUntouchable();
+    // Only the headers are sent: the server answers from Content-Length and closes, so a client
+    // still uploading would race the close (no JWT step delays the answer here).
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = httpRequest(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(MAX_BODY_BYTES + 1),
+          [GATEWAY_SECRET_HEADER]: SECRET,
+        },
+      });
+      req.on("response", (res) => {
+        res.resume();
+        resolve(res.statusCode);
+        req.destroy();
+      });
+      req.on("error", reject);
+      req.flushHeaders();
+    });
+    expect(status).toBe(413);
+    expect(touched).toEqual([]);
+  });
+
+  it("logs the methods at debug only, never headers", async () => {
+    const { base, logger } = await startUntouchable();
+    const response = await post(base, { body: rpc("tools/list") });
+    await response.body?.cancel();
+    const line = logger.lines.find((l) => l.includes("anonymous discovery request"));
+    expect(line).toBeDefined();
+    expect(line!.startsWith("debug ")).toBe(true);
+    expect(line).toContain("tools/list");
+    for (const l of logger.lines) expect(l).not.toContain(SECRET);
   });
 });
 

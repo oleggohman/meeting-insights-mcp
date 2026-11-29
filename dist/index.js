@@ -40696,6 +40696,28 @@ function createScopedApi(api, callerEmail, options) {
   Object.defineProperty(scoped, SCOPED_API, { value: true, enumerable: false });
   return Object.freeze(scoped);
 }
+function createDeniedApi() {
+  const refuse = async () => {
+    throw NOT_PERMITTED;
+  };
+  const denied = {
+    listRecordings: refuse,
+    listUserRecordings: refuse,
+    listRecordingsWithInsights: refuse,
+    listUserRecordingsWithInsights: refuse,
+    getRecording: refuse,
+    getRecordingWithInsights: refuse,
+    getInsightContent: refuse,
+    getTemplateContent: refuse,
+    getTranscript: refuse,
+    probeTranscript: refuse,
+    getAuditLogs: refuse,
+    getSystemActivityLogs: refuse,
+    getApiActivityLogs: refuse
+  };
+  Object.defineProperty(denied, SCOPED_API, { value: true, enumerable: false });
+  return Object.freeze(denied);
+}
 
 // src/tools/result.ts
 var READ_ONLY_ANNOTATIONS = { readOnlyHint: true, openWorldHint: true };
@@ -41730,6 +41752,13 @@ var GATEWAY_SECRET_HEADER = "x-meetinginsights-gateway-secret";
 var MAX_BODY_BYTES = 1024 * 1024;
 var ACCESS_CACHE_TTL_MS = 6e4;
 var ACCESS_CACHE_MAX_ENTRIES = 500;
+var DISCOVERY_METHODS = /* @__PURE__ */ new Set([
+  "initialize",
+  "notifications/initialized",
+  "ping",
+  "tools/list"
+]);
+var DISCOVERY_CALLER = "anonymous-discovery";
 function buildRequestDeps(options) {
   const { config: config4, base, caller, cache: cache2, logger } = options;
   return {
@@ -41740,6 +41769,35 @@ function buildRequestDeps(options) {
     access: { mode: "gateway", caller },
     ...base.now ? { now: base.now } : {}
   };
+}
+var DENIED_TOKENS = Object.freeze({
+  getToken: async () => {
+    throw NOT_PERMITTED;
+  },
+  status: () => ({ hasToken: false })
+});
+function buildDiscoveryDeps(options) {
+  return {
+    config: options.config,
+    api: createDeniedApi(),
+    tokens: DENIED_TOKENS,
+    logger: options.logger,
+    access: { mode: "gateway", caller: DISCOVERY_CALLER }
+  };
+}
+function discoveryMethods(parsed) {
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  if (messages.length === 0) return void 0;
+  const methods = [];
+  for (const message2 of messages) {
+    if (typeof message2 !== "object" || message2 === null || Array.isArray(message2)) {
+      return void 0;
+    }
+    const method = message2.method;
+    if (typeof method !== "string" || !DISCOVERY_METHODS.has(method)) return void 0;
+    methods.push(method);
+  }
+  return methods;
 }
 function sendJson(res, status, body, headers = {}) {
   const text = JSON.stringify(body);
@@ -41807,13 +41865,16 @@ async function startGatewayServer(options) {
       logger.debug("gateway: request rejected", { reason: "gateway secret" });
       return unauthorized(res);
     }
+    const authorization = req.headers.authorization;
     let caller;
-    try {
-      caller = await verifier(req.headers.authorization);
-    } catch (error62) {
-      const reason = error62 instanceof AuthError ? error62.reason : "verification failed";
-      logger.debug("gateway: request rejected", { reason });
-      return unauthorized(res);
+    if (authorization !== void 0) {
+      try {
+        caller = await verifier(authorization);
+      } catch (error62) {
+        const reason = error62 instanceof AuthError ? error62.reason : "verification failed";
+        logger.debug("gateway: request rejected", { reason });
+        return unauthorized(res);
+      }
     }
     const body = await readBody(req);
     if (!body.ok) {
@@ -41826,7 +41887,19 @@ async function startGatewayServer(options) {
     } catch {
       return sendJson(res, 400, rpcError(-32700, "Parse error"));
     }
-    const server = createServer2(buildRequestDeps({ config: config4, base: deps, caller, cache: cache2, logger }));
+    let requestDeps;
+    if (caller === void 0) {
+      const methods = discoveryMethods(parsed);
+      if (!methods) {
+        logger.debug("gateway: request rejected", { reason: "missing authorization" });
+        return unauthorized(res);
+      }
+      logger.debug("gateway: anonymous discovery request", { methods });
+      requestDeps = buildDiscoveryDeps({ config: config4, logger });
+    } else {
+      requestDeps = buildRequestDeps({ config: config4, base: deps, caller, cache: cache2, logger });
+    }
+    const server = createServer2(requestDeps);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: void 0,
       enableJsonResponse: true

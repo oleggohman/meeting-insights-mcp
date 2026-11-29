@@ -341,7 +341,11 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
     });
   });
   const port = (http.address() as AddressInfo).port;
-  logger.info(`meeting-insights-mcp gateway listening on ${host}:${port}`);
+  // The count shows whether the admin list was read as intended; the emails are never logged.
+  logger.info(
+    `meeting-insights-mcp gateway listening on ${host}:${port} ` +
+      `(admins: ${settings.adminEmails.length})`,
+  );
 
   return {
     host,

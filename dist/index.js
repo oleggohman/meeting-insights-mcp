@@ -29177,12 +29177,13 @@ function canonicalEmail(raw) {
   const folded = email3.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   return folded.normalize("NFKC") === folded ? folded : void 0;
 }
+var MISTYPED_ENTRY_RE = /["<>*:]|^'|'$/;
 function parseEmailList(raw) {
   const emails = [];
   for (const part of (raw ?? "").split(",")) {
     if (part.replace(/ /g, "") === "") continue;
     const email3 = canonicalEmail(part);
-    if (!email3) return void 0;
+    if (!email3 || MISTYPED_ENTRY_RE.test(email3)) return void 0;
     if (!emails.includes(email3)) emails.push(email3);
   }
   return emails;
@@ -42029,7 +42030,9 @@ async function startGatewayServer(options) {
     });
   });
   const port = http.address().port;
-  logger.info(`meeting-insights-mcp gateway listening on ${host}:${port}`);
+  logger.info(
+    `meeting-insights-mcp gateway listening on ${host}:${port} (admins: ${settings.adminEmails.length})`
+  );
   return {
     host,
     port,

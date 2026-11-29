@@ -457,6 +457,27 @@ describe("loadConfig MeetingInsights_GATEWAY_ADMIN_EMAILS", () => {
     expect(settings.adminEmails).toEqual(["j\u00D6rg@example.com"]);
   });
 
+  // Mistyped lists (quotes kept by `docker --env-file`, display-name or wildcard syntax) would
+  // otherwise load as entries that never match anybody.
+  it.each([
+    '"admin@example.com"',
+    "'admin@example.com'",
+    "<admin@example.com>",
+    "Admin <admin@example.com>",
+    "*@example.com",
+    "mailto:admin@example.com",
+    "admin@example.com:8080",
+  ])("rejects the mistyped entry %j naming the variable, never the value", (entry) => {
+    const errs = errors({ ...gatewayEnv, [ADMINS]: entry });
+    expect(errs).toEqual([`${ADMINS} must be a comma-separated list of email addresses`]);
+    expect(errs.join("\n")).not.toContain("admin@example.com");
+  });
+
+  it("still accepts an apostrophe inside the local part", () => {
+    const settings = gateway({ ...gatewayEnv, [ADMINS]: "Pat.O'Neil@example.com" });
+    expect(settings.adminEmails).toEqual(["pat.o'neil@example.com"]);
+  });
+
   it("is ignored in local mode, even when invalid", () => {
     const result = loadConfig({ ...baseEnv, [ADMINS]: "not-an-email" });
     expect(result).toMatchObject({ ok: true, mode: "local" });

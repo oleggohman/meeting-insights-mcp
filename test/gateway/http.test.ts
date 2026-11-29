@@ -996,6 +996,17 @@ describe("request body", () => {
 });
 
 describe("logging", () => {
+  it.each([
+    ["no admins", plainConfig, 0],
+    ["two admins", adminConfig("admin@example.com, ops@example.com"), 2],
+  ])("the startup line gives the admin count, never the emails: %s", async (_l, cfg, count) => {
+    const { logger } = await start(fakeApi(), cfg);
+    const line = logger.lines.find((l) => l.includes("listening"));
+    expect(line).toMatch(/^info /);
+    expect(line).toContain(`(admins: ${count})`);
+    for (const l of logger.lines) expect(l).not.toMatch(/@example\.com/);
+  });
+
   it("never logs a token, the secret or an email above debug level", async () => {
     const { base, logger } = await start();
     const token = await sign(ALICE);

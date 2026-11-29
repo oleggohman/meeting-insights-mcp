@@ -102,16 +102,21 @@ export function canonicalEmail(raw: string): string | undefined {
   return folded.normalize("NFKC") === folded ? folded : undefined;
 }
 
+// Signs of a mistyped list entry that would load but never match a caller: quotes kept by
+// `docker --env-file`, "Name <address>", a wildcard, or a scheme or port.
+const MISTYPED_ENTRY_RE = /["<>*:]|^'|'$/;
+
 /**
  * Parses a comma-separated email list into canonical emails (see `canonicalEmail`), with empty
- * entries and duplicates dropped. Undefined when an entry is not a well-formed email.
+ * entries and duplicates dropped. Undefined when an entry is not a well-formed email or looks
+ * mistyped.
  */
 function parseEmailList(raw: string | undefined): string[] | undefined {
   const emails: string[] = [];
   for (const part of (raw ?? "").split(",")) {
     if (part.replace(/ /g, "") === "") continue;
     const email = canonicalEmail(part);
-    if (!email) return undefined;
+    if (!email || MISTYPED_ENTRY_RE.test(email)) return undefined;
     if (!emails.includes(email)) emails.push(email);
   }
   return emails;

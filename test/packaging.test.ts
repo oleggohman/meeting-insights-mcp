@@ -156,6 +156,25 @@ describe("Claude Code plugin manifest", () => {
   });
 });
 
+describe("npx / GitHub install", () => {
+  it("package.json exposes the bundle as the meeting-insights-mcp bin", () => {
+    // `npx -y github:oleggohman/meeting-insights-mcp#<tag>` runs this bin, e.g. from LiteLLM.
+    expect(pkg).toHaveProperty("bin", { "meeting-insights-mcp": "dist/index.js" });
+  });
+
+  it("package.json publishes only the runtime files", () => {
+    expect(pkg).toHaveProperty("files", [
+      "dist/index.js",
+      ".claude-plugin/",
+      ".mcp.json",
+      "skills/",
+      "README.md",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES",
+    ]);
+  });
+});
+
 describe("dist/index.js bundle", () => {
   const source = readFileSync(BUNDLE, "utf8");
 

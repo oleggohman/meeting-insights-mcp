@@ -82,7 +82,28 @@ Version 0.2.0 takes its settings from the plugin settings. The plugin no longer 
 
 ### Manual setup
 
-Clone the repository. The bundle `dist/index.js` is committed, so no build is needed to run it:
+**Without cloning:** run a tagged release straight from GitHub with `npx` (Node 20 or later; set the variables below in the server's environment):
+
+```sh
+npx -y github:oleggohman/meeting-insights-mcp#v0.2.2
+```
+
+For example, as a stdio MCP server in a LiteLLM proxy `config.yaml` (server names must not contain hyphens):
+
+```yaml
+mcp_servers:
+  meeting_insights:
+    transport: "stdio"
+    command: "npx"
+    args: ["-y", "github:oleggohman/meeting-insights-mcp#v0.2.2"]
+    env:
+      MeetingInsights_CLIENT_ID: "os.environ/MeetingInsights_CLIENT_ID"
+      MeetingInsights_CLIENT_SECRET: "os.environ/MeetingInsights_CLIENT_SECRET"
+```
+
+Anyone who can call the tools through such a shared gateway reads the whole tenant with the organization's API key; see [Configuration](#configuration).
+
+**From a clone:** clone the repository. The bundle `dist/index.js` is committed, so no build is needed to run it:
 
 ```sh
 git clone https://github.com/oleggohman/meeting-insights-mcp.git

@@ -1,6 +1,6 @@
 {
   "name": "meeting-insights-mcp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "MCP server for the AudioCodes Meeting Insights Integration REST API",
   "type": "module",
   "private": true,
@@ -9,6 +9,18 @@
     "node": ">=20"
   },
   "main": "dist/index.js",
+  "bin": {
+    "meeting-insights-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist/index.js",
+    ".claude-plugin/",
+    ".mcp.json",
+    "skills/",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES"
+  ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "check:dist": "node scripts/check-dist.mjs",

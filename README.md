@@ -88,14 +88,17 @@ Version 0.2.0 takes its settings from the plugin settings. The plugin no longer 
 npx -y github:oleggohman/meeting-insights-mcp#v0.2.2
 ```
 
-For example, as a stdio MCP server in a LiteLLM proxy `config.yaml` (server names must not contain hyphens):
+For example, as a stdio MCP server in a LiteLLM proxy `config.yaml` (server names must not contain hyphens). npm 12, which the LiteLLM image ships, refuses `github:` and URL packages by default and the image has no `git`, so point `npx` at the release tarball and allow remote fetches for this command only:
 
 ```yaml
 mcp_servers:
   meeting_insights:
     transport: "stdio"
     command: "npx"
-    args: ["-y", "github:oleggohman/meeting-insights-mcp#v0.2.2"]
+    args:
+      - "-y"
+      - "--allow-remote=all"
+      - "https://github.com/oleggohman/meeting-insights-mcp/archive/refs/tags/v0.2.2.tar.gz"
     env:
       MeetingInsights_CLIENT_ID: "os.environ/MeetingInsights_CLIENT_ID"
       MeetingInsights_CLIENT_SECRET: "os.environ/MeetingInsights_CLIENT_SECRET"

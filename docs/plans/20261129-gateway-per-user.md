@@ -94,11 +94,11 @@
 - Create: `src/gateway/auth.ts`
 - Create: `test/gateway/auth.test.ts`
 
-- [ ] confirm only one `jose` copy ends up in node_modules/bundle
-- [ ] write tests first (local RS256 key pair, JWKS from an in-process 127.0.0.1 server): valid → lower-cased email; wrong signature, wrong `iss`, wrong `aud`, expired, no `exp`, `nbf` beyond 60 s, `alg: none`, HS256 with the public key as secret, unknown `kid`, no `kid` with multiple keys, missing/empty/non-string `email`, malformed token, missing `Bearer` prefix, unreachable JWKS → `AuthError`
-- [ ] write tests for the secret check: match; mismatch; different length; missing; empty; array-valued/duplicated header
-- [ ] implement `createCallerVerifier({jwksUrl, issuer, audience})` → `(authorizationHeader) => Promise<string>` and `checkGatewaySecret(expected, providedHeaderValue)`
-- [ ] run tests — must pass before task 3
+- [x] confirm only one `jose` copy ends up in node_modules/bundle
+- [x] write tests first (local RS256 key pair, JWKS from an in-process 127.0.0.1 server): valid → lower-cased email; wrong signature, wrong `iss`, wrong `aud`, expired, no `exp`, `nbf` beyond 60 s, `alg: none`, HS256 with the public key as secret, unknown `kid`, no `kid` with multiple keys, missing/empty/non-string `email`, malformed token, missing `Bearer` prefix, unreachable JWKS → `AuthError`
+- [x] write tests for the secret check: match; mismatch; different length; missing; empty; array-valued/duplicated header
+- [x] implement `createCallerVerifier({jwksUrl, issuer, audience})` → `(authorizationHeader) => Promise<string>` and `checkGatewaySecret(expected, providedHeaderValue)`
+- [x] run tests — must pass before task 3
 
 ### Task 3: Scoped API and access cache
 

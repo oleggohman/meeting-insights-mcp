@@ -153,6 +153,36 @@ describe("recording list tools: wording per mode", () => {
     for (const spec of TOOLS) expect(tools[spec.name]!.description).not.toMatch(/gateway/i);
   });
 
+  // Local mode must stay byte-identical: the exact summaries and the `upn` schema are pinned.
+  it("local mode keeps its exact summaries and upn schema", async () => {
+    const tools = await listed(deps(fakeApi()));
+    const summaries = {
+      list_recordings: "Lists meeting recordings of the tenant (GET /recordings). Requires",
+      list_user_recordings:
+        "Lists the meeting recordings of one user (GET /recordings/user/{upn}). Requires",
+      list_recordings_with_insights:
+        "Lists meeting recordings of the tenant together with their insights " +
+        "(GET /recordings/insights). Requires",
+      list_user_recordings_with_insights:
+        "Lists the meeting recordings of one user together with their insights " +
+        "(GET /recordings/insights/user/{upn}). Requires",
+    };
+    expect(Object.keys(summaries).sort()).toEqual(TOOLS.map((spec) => spec.name).sort());
+    for (const [name, summary] of Object.entries(summaries)) {
+      const text = tools[name]!.description!;
+      expect(text.slice(0, text.indexOf(" scopes: ")), name).toBe(summary);
+    }
+    for (const spec of TOOLS.filter((t) => t.user)) {
+      const { upn } = (tools[spec.name]!.inputSchema as { properties: Record<string, unknown> })
+        .properties;
+      expect(upn, spec.name).toEqual({
+        type: "string",
+        minLength: 1,
+        description: "User principal name (e.g. user@example.com)",
+      });
+    }
+  });
+
   it("gateway mode describes only the caller's own recordings, without naming the caller", async () => {
     const tools = await listed(gatewayDeps({}));
     for (const spec of TOOLS) {

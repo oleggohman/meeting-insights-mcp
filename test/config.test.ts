@@ -523,6 +523,9 @@ describe("canonicalEmail", () => {
     ["fullwidth letter", "\uFF4Dike@example.com"],
     // "T" + combining diaeresis is NFKC-stable, but its ASCII-folded form is not.
     ["letter that composes only after folding", "T\u0308om@example.com"],
+    // "I" + combining dot above composes to U+0130, but its folded form "i" + dot is NFKC-stable:
+    // only the check before folding refuses it.
+    ["letter that composes only before folding", "I\u0307stanbul@example.com"],
   ])("rejects %s", (_label, raw) => {
     expect(canonicalEmail(raw)).toBeUndefined();
   });

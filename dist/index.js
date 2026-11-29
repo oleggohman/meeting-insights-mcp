@@ -29042,6 +29042,7 @@ function networkError2(error62, timeoutMs) {
 
 // src/config.ts
 var LOG_LEVELS = ["debug", "info", "warn", "error"];
+var DEFAULT_HOST = "emea.meetinginsights.com";
 var DEFAULT_IAM_HOST = "iam.audiocodesaas.com";
 var DEFAULT_TIMEOUT_MS = 3e4;
 var MAX_TIMEOUT_MS = 2147483647;
@@ -29065,16 +29066,11 @@ function loadConfig(env) {
   const errors = [];
   const clientId = read(env, "MeetingInsights_CLIENT_ID");
   const clientSecret = read(env, "MeetingInsights_CLIENT_SECRET");
-  const rawHost = read(env, "MeetingInsights_HOST");
   if (!clientId) errors.push("MeetingInsights_CLIENT_ID is not set");
   if (!clientSecret) errors.push("MeetingInsights_CLIENT_SECRET is not set");
-  let host;
-  if (!rawHost) {
-    errors.push("MeetingInsights_HOST is not set");
-  } else {
-    host = normalizeHost(rawHost);
-    if (!host) errors.push(hostError("MeetingInsights_HOST"));
-  }
+  const rawHost = read(env, "MeetingInsights_HOST");
+  const host = normalizeHost(rawHost ?? DEFAULT_HOST);
+  if (!host) errors.push(hostError("MeetingInsights_HOST"));
   const rawIamHost = read(env, "MeetingInsights_IAM_HOST") ?? DEFAULT_IAM_HOST;
   const iamHost = normalizeHost(rawIamHost);
   if (!iamHost) errors.push(hostError("MeetingInsights_IAM_HOST"));

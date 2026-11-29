@@ -71,7 +71,7 @@ Meeting content is often confidential, and transcripts are long.
 
 | Error | Meaning | Do |
 |---|---|---|
-| `Configuration error: …` | Server env vars missing | Tell the user which `MeetingInsights_*` variables to set; see the plugin README. |
+| `Configuration error: …` | Server env vars missing or invalid | Tell the user which `MeetingInsights_*` variables to set (only `MeetingInsights_CLIENT_ID` and `MeetingInsights_CLIENT_SECRET` are required; `MeetingInsights_HOST` defaults to `emea.meetinginsights.com`); see the plugin README. |
 | `INVALID_CLIENT_CREDENTIALS` (401) | Wrong/expired client secret | Ask the user to check the client ID/secret. |
 | `INSUFFICIENT_PERMISSIONS` (403) | Scope missing | `check_connection`, report missing scopes. |
 | `RESOURCE_NOT_FOUND` (404) | Wrong id, or insight/template id from the wrong field | Re-check ids (see `templateId` rule). |

@@ -29,28 +29,35 @@ The server never writes to Meeting Insights. Every tool is annotated `readOnlyHi
 
 The server reads its configuration from six environment variables, and from nothing else. An empty value counts as unset.
 
-| Variable                        | Required | Default                 | Notes                                                                                                                                      |
-| ------------------------------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `MeetingInsights_CLIENT_ID`     | yes      | –                       | Client ID of the API application                                                                                                           |
-| `MeetingInsights_CLIENT_SECRET` | yes      | –                       | Client secret. Never logged; redacted from every log line                                                                                  |
-| `MeetingInsights_HOST`          | yes      | –                       | Your Meeting Insights API host, as a bare hostname or `https://hostname` (for example `emea.meetinginsights.com` for the EMEA SaaS region) |
-| `MeetingInsights_IAM_HOST`      | no       | `iam.audiocodesaas.com` | Token (IAM) host                                                                                                                           |
-| `MeetingInsights_TIMEOUT_MS`    | no       | `30000`                 | Per-request timeout in milliseconds (at most 2147483647)                                                                                   |
-| `MeetingInsights_LOG_LEVEL`     | no       | `info`                  | `debug`, `info`, `warn` or `error`. Logs go to stderr                                                                                      |
+| Variable                        | Required | Default                    | Notes                                                                                                                                               |
+| ------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MeetingInsights_CLIENT_ID`     | yes      | –                          | Client ID of the API application                                                                                                                    |
+| `MeetingInsights_CLIENT_SECRET` | yes      | –                          | Client secret. Never logged; redacted from every log line                                                                                           |
+| `MeetingInsights_HOST`          | no       | `emea.meetinginsights.com` | Meeting Insights API host, as a bare hostname or `https://hostname`. The default is the EMEA SaaS region; set it for other regions or installations |
+| `MeetingInsights_IAM_HOST`      | no       | `iam.audiocodesaas.com`    | Token (IAM) host                                                                                                                                    |
+| `MeetingInsights_TIMEOUT_MS`    | no       | `30000`                    | Per-request timeout in milliseconds (at most 2147483647)                                                                                            |
+| `MeetingInsights_LOG_LEVEL`     | no       | `info`                     | `debug`, `info`, `warn` or `error`. Logs go to stderr                                                                                               |
 
 Hosts must be HTTPS hostnames. `http://`, ports, paths, query strings and credentials in the URL are rejected. The server never follows redirects, so the secret and the bearer token only ever reach the configured hosts.
 
-If a required variable is missing, the server still starts and lists its tools, and every tool call returns an error that names the missing variables.
+If a required variable (`MeetingInsights_CLIENT_ID` or `MeetingInsights_CLIENT_SECRET`) is missing, the server still starts and lists its tools, and every tool call returns an error that names the missing variables.
 
 ## Install
 
 ### As a Claude Code plugin
 
-Once the plugin is published in the `oleggohman/cc-things` marketplace:
+Install from the `oleggohman/cc-things` marketplace:
 
 ```text
 /plugin marketplace add oleggohman/cc-things
-/plugin install meeting-insights@cc-things
+/plugin install meeting-insights@oleggohman-cc-things
+```
+
+If the marketplace is already added, refresh it first:
+
+```text
+/plugin marketplace update oleggohman-cc-things
+/plugin install meeting-insights@oleggohman-cc-things
 ```
 
 The plugin starts the bundled server (`dist/index.js`) with `node` and passes the six `MeetingInsights_*` variables from the environment Claude Code runs in. Export them in your shell profile before you start Claude Code:
@@ -58,7 +65,7 @@ The plugin starts the bundled server (`dist/index.js`) with `node` and passes th
 ```sh
 export MeetingInsights_CLIENT_ID="<client id>"
 export MeetingInsights_CLIENT_SECRET="<client secret>"
-export MeetingInsights_HOST="<your-host>.example.com"
+export MeetingInsights_HOST="emea.meetinginsights.com"   # optional; this is the default (EMEA SaaS region)
 export MeetingInsights_IAM_HOST="iam.audiocodesaas.com"   # optional; this is the default
 ```
 
@@ -96,7 +103,7 @@ Or add it to a `.mcp.json` file. This example takes the values from the environm
       "env": {
         "MeetingInsights_CLIENT_ID": "${MeetingInsights_CLIENT_ID}",
         "MeetingInsights_CLIENT_SECRET": "${MeetingInsights_CLIENT_SECRET}",
-        "MeetingInsights_HOST": "${MeetingInsights_HOST}",
+        "MeetingInsights_HOST": "${MeetingInsights_HOST:-emea.meetinginsights.com}",
         "MeetingInsights_IAM_HOST": "${MeetingInsights_IAM_HOST:-iam.audiocodesaas.com}"
       }
     }

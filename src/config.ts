@@ -19,6 +19,8 @@ export interface Config {
 export type ConfigResult =
   { ok: true; config: Config } | { ok: false; errors: string[]; logLevel?: LogLevel };
 
+/** EMEA SaaS region; set MeetingInsights_HOST for other regions or installations. */
+export const DEFAULT_HOST = "emea.meetinginsights.com";
 export const DEFAULT_IAM_HOST = "iam.audiocodesaas.com";
 export const DEFAULT_TIMEOUT_MS = 30000;
 /** Largest delay a Node timer takes (2^31 - 1 ms); above it the timeout would fire after 1 ms. */
@@ -57,17 +59,13 @@ export function loadConfig(env: Record<string, string | undefined>): ConfigResul
 
   const clientId = read(env, "MeetingInsights_CLIENT_ID");
   const clientSecret = read(env, "MeetingInsights_CLIENT_SECRET");
-  const rawHost = read(env, "MeetingInsights_HOST");
   if (!clientId) errors.push("MeetingInsights_CLIENT_ID is not set");
   if (!clientSecret) errors.push("MeetingInsights_CLIENT_SECRET is not set");
 
-  let host: string | undefined;
-  if (!rawHost) {
-    errors.push("MeetingInsights_HOST is not set");
-  } else {
-    host = normalizeHost(rawHost);
-    if (!host) errors.push(hostError("MeetingInsights_HOST"));
-  }
+  // Optional: unset or empty falls back to the EMEA SaaS region.
+  const rawHost = read(env, "MeetingInsights_HOST");
+  const host = normalizeHost(rawHost ?? DEFAULT_HOST);
+  if (!host) errors.push(hostError("MeetingInsights_HOST"));
 
   const rawIamHost = read(env, "MeetingInsights_IAM_HOST") ?? DEFAULT_IAM_HOST;
   const iamHost = normalizeHost(rawIamHost);

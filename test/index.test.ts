@@ -74,6 +74,7 @@ describe("stdio entry (src/index.ts)", () => {
       expect(code).toBe(0);
       // Missing config is reported on stderr (names only), stdout carries only protocol lines.
       expect(stderr).toContain("MeetingInsights_CLIENT_ID");
+      expect(stderr).not.toContain("MeetingInsights_HOST");
       for (const line of stdout.split("\n").filter((l) => l.trim())) {
         expect(() => JSON.parse(line)).not.toThrow();
       }

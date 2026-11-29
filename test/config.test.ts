@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
-import { loadConfig, type Config } from "../src/config.js";
+import { DEFAULT_HOST, loadConfig, type Config } from "../src/config.js";
 
 const SECRET = "s3cr3t-placeholder-value";
 
@@ -122,13 +122,31 @@ describe("loadConfig", () => {
     const text = errs.join("\n");
     expect(text).toContain("MeetingInsights_CLIENT_ID");
     expect(text).toContain("MeetingInsights_CLIENT_SECRET");
-    expect(text).toContain("MeetingInsights_HOST");
-    expect(errs).toHaveLength(3);
+    expect(text).not.toContain("MeetingInsights_HOST");
+    expect(errs).toHaveLength(2);
   });
 
   it("reports missing vars and malformed values together", () => {
     const errs = errors({ MeetingInsights_HOST: "http://api.example.com" });
     expect(errs).toHaveLength(3);
+    expect(errs.join("\n")).toContain("MeetingInsights_HOST");
+  });
+
+  it("defaults the API host to emea.meetinginsights.com when unset", () => {
+    const env: Record<string, string | undefined> = { ...baseEnv };
+    delete env.MeetingInsights_HOST;
+    expect(ok(env).host).toBe("emea.meetinginsights.com");
+    expect(DEFAULT_HOST).toBe("emea.meetinginsights.com");
+  });
+
+  it.each(["", "   "])("treats an empty API host %j as unset and applies the default", (value) => {
+    expect(ok({ ...baseEnv, MeetingInsights_HOST: value }).host).toBe("emea.meetinginsights.com");
+  });
+
+  it("an explicit API host wins over the default", () => {
+    expect(ok({ ...baseEnv, MeetingInsights_HOST: "https://api.example.com/" }).host).toBe(
+      "api.example.com",
+    );
   });
 
   it.each([

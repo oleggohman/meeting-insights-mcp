@@ -234,7 +234,7 @@ describe("resources/read", () => {
     expect(error).toBeInstanceOf(McpError);
     expect(error.message).toContain("MeetingInsights_CLIENT_ID");
     expect(error.message).toContain("MeetingInsights_CLIENT_SECRET");
-    expect(error.message).toContain("MeetingInsights_HOST");
+    expect(error.message).not.toContain("MeetingInsights_HOST");
   });
 });
 

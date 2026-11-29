@@ -219,6 +219,7 @@ describe("smoke run (MI_LIVE=1, mocked fetch)", () => {
     expect(code).not.toBe(0);
     expect(out.join("\n")).toMatch(/STEP config: ERROR CONFIG/);
     expect(out.join("\n")).toMatch(/MeetingInsights_CLIENT_ID/);
+    expect(out.join("\n")).not.toMatch(/MeetingInsights_HOST/);
     expect(spy).not.toHaveBeenCalled();
   });
 

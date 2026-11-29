@@ -37,7 +37,7 @@ describe("createServer", () => {
     expect(text).toMatch(/configuration/i);
     expect(text).toContain("MeetingInsights_CLIENT_ID");
     expect(text).toContain("MeetingInsights_CLIENT_SECRET");
-    expect(text).toContain("MeetingInsights_HOST");
+    expect(text).not.toContain("MeetingInsights_HOST");
     expect(result.structuredContent).toBeUndefined();
     await close();
   });

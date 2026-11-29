@@ -210,9 +210,11 @@ describe("acceptance: empty env vars (as .mcp.json ${VAR:-} expands them)", () =
     const result = await session.client.callTool({ name: "list_recordings", arguments: {} });
     expect(result.isError).toBe(true);
     const text = resultText(result);
-    for (const name of ["CLIENT_ID", "CLIENT_SECRET", "HOST"]) {
+    for (const name of ["CLIENT_ID", "CLIENT_SECRET"]) {
       expect(text).toContain(`MeetingInsights_${name}`);
     }
+    // MeetingInsights_HOST is optional: empty falls back to the default host.
+    expect(text).not.toContain("MeetingInsights_HOST");
     expect(requests).toEqual([]);
   });
 });

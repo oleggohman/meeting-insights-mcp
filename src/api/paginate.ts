@@ -18,6 +18,8 @@ export interface ExtractedPage<T> {
   pagesCount: number | undefined;
   /** Stop signal only (null/empty/missing => last page); the URL is never fetched. */
   nextPage: string | null | undefined;
+  /** True when rows were removed from the page after the server sent it (see markRowsFiltered). */
+  rowsFiltered?: boolean;
 }
 
 export interface CollectPagesOptions<P, T> {
@@ -46,8 +48,22 @@ function asArray<T>(value: unknown): readonly T[] {
 /** A 2xx with an empty or `null` body reaches the extractors as undefined/null: an empty page. */
 type Body<P> = P | null | undefined;
 
+const ROWS_FILTERED = Symbol("meeting-insights.rowsFiltered");
+
+/**
+ * Marks a page whose rows were partly or fully removed after the server sent it (the gateway
+ * access filter), so the walker does not take an emptied page for the last one. The mark is a
+ * non-enumerable symbol: it is not serialized and a spread copy loses it.
+ */
+export function markRowsFiltered<P extends object>(page: P): P {
+  Object.defineProperty(page, ROWS_FILTERED, { value: true, enumerable: false });
+  return page;
+}
+
 export function extractRecordings(body: Body<RecordingsPage>): ExtractedPage<Recording> {
+  const rowsFiltered = Object.getOwnPropertyDescriptor(body ?? {}, ROWS_FILTERED)?.value === true;
   return {
+    ...(rowsFiltered ? { rowsFiltered } : {}),
     items: asArray<Recording>(body?.recordings),
     page: body?.pageRecord?.page,
     pagesCount: body?.pageRecord?.pagesCount,
@@ -105,8 +121,9 @@ export async function collectPages<P, T>(
     const reported = Number.isInteger(extracted.page) ? (extracted.page as number) : page;
     const current = Math.max(page, reported);
     const { pagesCount } = extracted;
+    // An empty page ends the walk only when the server sent it empty.
     const isLast =
-      extracted.items.length === 0 ||
+      (extracted.items.length === 0 && !extracted.rowsFiltered) ||
       !extracted.nextPage ||
       (typeof pagesCount === "number" && current - firstPage + 1 >= pagesCount);
     if (isLast) return { items, pagesFetched, truncated: extracted.items.length > room };

@@ -40559,6 +40559,77 @@ var EMPTY_COMPLETION_RESULT = {
   }
 };
 
+// src/api/paginate.ts
+var MAX_PAGES = 100;
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+var ROWS_FILTERED = /* @__PURE__ */ Symbol("meeting-insights.rowsFiltered");
+function markRowsFiltered(page) {
+  Object.defineProperty(page, ROWS_FILTERED, { value: true, enumerable: false });
+  return page;
+}
+function extractRecordings(body) {
+  const rowsFiltered = Object.getOwnPropertyDescriptor(body ?? {}, ROWS_FILTERED)?.value === true;
+  return {
+    ...rowsFiltered ? { rowsFiltered } : {},
+    items: asArray(body?.recordings),
+    page: body?.pageRecord?.page,
+    pagesCount: body?.pageRecord?.pagesCount,
+    nextPage: body?.pageRecord?.nextPage
+  };
+}
+function extractAuditLogs(body) {
+  if (!body || Array.isArray(body.data) || !Array.isArray(body.userActivityLogs)) {
+    return extractActivityLogs(body);
+  }
+  return {
+    items: asArray(body.userActivityLogs),
+    page: body.pageRecord?.page,
+    pagesCount: body.pageRecord?.pagesCount,
+    nextPage: body.pageRecord?.nextPage
+  };
+}
+function extractActivityLogs(body) {
+  return {
+    items: asArray(body?.data),
+    page: body?.page,
+    pagesCount: body?.pagesCount,
+    nextPage: body?.nextPage
+  };
+}
+async function collectPages(options) {
+  const { fetchPage, startPage, firstPage, maxItems, extract } = options;
+  const maxPages = options.maxPages ?? MAX_PAGES;
+  if (!Number.isInteger(maxItems) || maxItems < 1) {
+    throw new RangeError("maxItems must be an integer >= 1");
+  }
+  if (!Number.isInteger(maxPages) || maxPages < 1) {
+    throw new RangeError("maxPages must be an integer >= 1");
+  }
+  if (!Number.isInteger(startPage) || startPage < firstPage) {
+    throw new RangeError(`startPage must be an integer >= ${firstPage}`);
+  }
+  const items = [];
+  let page = startPage;
+  let pagesFetched = 0;
+  for (; ; ) {
+    const extracted = extract(await fetchPage(page));
+    pagesFetched += 1;
+    const room = maxItems - items.length;
+    items.push(...extracted.items.slice(0, room));
+    const reported = Number.isInteger(extracted.page) ? extracted.page : page;
+    const current = Math.max(page, reported);
+    const { pagesCount } = extracted;
+    const isLast = extracted.items.length === 0 && !extracted.rowsFiltered || !extracted.nextPage || typeof pagesCount === "number" && current - firstPage + 1 >= pagesCount;
+    if (isLast) return { items, pagesFetched, truncated: extracted.items.length > room };
+    if (items.length >= maxItems || pagesFetched >= maxPages) {
+      return { items, pagesFetched, truncated: true };
+    }
+    page += 1;
+  }
+}
+
 // src/gateway/scoped-api.ts
 var NOT_FOUND = Object.freeze(
   new MeetingInsightsError({ code: "RESOURCE_NOT_FOUND", status: 404, description: "not found" })
@@ -40632,10 +40703,12 @@ function createScopedApi(api, callerEmail, options) {
     if (!Array.isArray(page.recordings)) return page;
     const visible = page.recordings.filter((r) => isVisibleTo(r, caller));
     const dropped = page.recordings.length - visible.length;
+    const filtered = { ...page, recordings: visible };
     if (dropped > 0) {
       logger?.warn("gateway: dropped list rows the caller neither owns nor attends", { dropped });
+      markRowsFiltered(filtered);
     }
-    return { ...page, recordings: visible };
+    return filtered;
   };
   const lookup = async (id) => {
     let recording;
@@ -41181,70 +41254,6 @@ function registerPrompts(server, options = {}) {
       return userMessage(auditReview(from, to));
     }
   );
-}
-
-// src/api/paginate.ts
-var MAX_PAGES = 100;
-function asArray(value) {
-  return Array.isArray(value) ? value : [];
-}
-function extractRecordings(body) {
-  return {
-    items: asArray(body?.recordings),
-    page: body?.pageRecord?.page,
-    pagesCount: body?.pageRecord?.pagesCount,
-    nextPage: body?.pageRecord?.nextPage
-  };
-}
-function extractAuditLogs(body) {
-  if (!body || Array.isArray(body.data) || !Array.isArray(body.userActivityLogs)) {
-    return extractActivityLogs(body);
-  }
-  return {
-    items: asArray(body.userActivityLogs),
-    page: body.pageRecord?.page,
-    pagesCount: body.pageRecord?.pagesCount,
-    nextPage: body.pageRecord?.nextPage
-  };
-}
-function extractActivityLogs(body) {
-  return {
-    items: asArray(body?.data),
-    page: body?.page,
-    pagesCount: body?.pagesCount,
-    nextPage: body?.nextPage
-  };
-}
-async function collectPages(options) {
-  const { fetchPage, startPage, firstPage, maxItems, extract } = options;
-  const maxPages = options.maxPages ?? MAX_PAGES;
-  if (!Number.isInteger(maxItems) || maxItems < 1) {
-    throw new RangeError("maxItems must be an integer >= 1");
-  }
-  if (!Number.isInteger(maxPages) || maxPages < 1) {
-    throw new RangeError("maxPages must be an integer >= 1");
-  }
-  if (!Number.isInteger(startPage) || startPage < firstPage) {
-    throw new RangeError(`startPage must be an integer >= ${firstPage}`);
-  }
-  const items = [];
-  let page = startPage;
-  let pagesFetched = 0;
-  for (; ; ) {
-    const extracted = extract(await fetchPage(page));
-    pagesFetched += 1;
-    const room = maxItems - items.length;
-    items.push(...extracted.items.slice(0, room));
-    const reported = Number.isInteger(extracted.page) ? extracted.page : page;
-    const current = Math.max(page, reported);
-    const { pagesCount } = extracted;
-    const isLast = extracted.items.length === 0 || !extracted.nextPage || typeof pagesCount === "number" && current - firstPage + 1 >= pagesCount;
-    if (isLast) return { items, pagesFetched, truncated: extracted.items.length > room };
-    if (items.length >= maxItems || pagesFetched >= maxPages) {
-      return { items, pagesFetched, truncated: true };
-    }
-    page += 1;
-  }
 }
 
 // src/tools/recordings.ts

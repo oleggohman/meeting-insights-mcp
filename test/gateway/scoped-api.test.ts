@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MeetingInsightsError, parseErrorResponse, toToolError } from "../../src/api/errors.js";
+import { collectPages, extractRecordings } from "../../src/api/paginate.js";
 import type { Recording, RecordingsPage } from "../../src/api/types.js";
 import { createAccessCache } from "../../src/gateway/access-cache.js";
 import {
@@ -252,6 +253,63 @@ describe("lists", () => {
     expect(warn[0]).toContain('"dropped":2');
     expect(warn[0]).not.toContain("@example.com");
     expect(warn[0]).not.toContain("rec-");
+  });
+
+  it("a page-by-page walk continues past a page that holds only foreign rows", async () => {
+    const { scoped, api } = setup();
+    const pages: Recording[][] = [[OWNED, FOREIGN], [FOREIGN, BARE], [ATTENDED]];
+    const requested: unknown[] = [];
+    api.listUserRecordings = async (_upn, filters = {}) => {
+      requested.push(filters.page);
+      const page = filters.page ?? 0;
+      return {
+        pageRecord: {
+          page,
+          pageSize: 2,
+          pagesCount: pages.length,
+          totalCount: 5,
+          nextPage: page + 1 < pages.length ? "https://api.example.com/next" : null,
+        },
+        recordings: pages[page] ?? [],
+      };
+    };
+    const out = await collectPages({
+      fetchPage: (page) => scoped.listRecordings({ page }),
+      startPage: 0,
+      firstPage: 0,
+      maxItems: 100,
+      extract: extractRecordings,
+    });
+    expect(requested).toEqual([0, 1, 2]);
+    expect(out.items.map((r) => r.id)).toEqual(["rec-owned", "rec-attended"]);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("a page the server sent empty still ends the walk", async () => {
+    const { scoped, api } = setup();
+    const requested: unknown[] = [];
+    api.listUserRecordings = async (_upn, filters = {}) => {
+      requested.push(filters.page);
+      return {
+        pageRecord: {
+          page: filters.page ?? 0,
+          pageSize: 2,
+          pagesCount: 3,
+          totalCount: 5,
+          nextPage: "https://api.example.com/next",
+        },
+        recordings: [],
+      };
+    };
+    const out = await collectPages({
+      fetchPage: (page) => scoped.listRecordings({ page }),
+      startPage: 0,
+      firstPage: 0,
+      maxItems: 100,
+      extract: extractRecordings,
+    });
+    expect(requested).toEqual([0]);
+    expect(out.items).toEqual([]);
   });
 
   it("does not log when nothing is dropped", async () => {

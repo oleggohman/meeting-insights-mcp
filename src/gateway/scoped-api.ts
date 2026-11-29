@@ -2,6 +2,7 @@
 // recordings they own or attended. Every per-user rule lives here; see the "Scoped API policy"
 // section of docs/plans/20261129-gateway-per-user.md.
 import { MeetingInsightsError } from "../api/errors.js";
+import { markRowsFiltered } from "../api/paginate.js";
 import type { RecordingFilters } from "../api/recordings.js";
 import type { Recording, RecordingsPage } from "../api/types.js";
 import type { Logger } from "../logger.js";
@@ -118,15 +119,18 @@ export function createScopedApi(
 
   // Defence in depth: the user endpoints should only return the caller's recordings, but any row
   // the caller neither owns nor attends is dropped. pageRecord.totalCount/pagesCount are passed
-  // through unchanged, so they may exceed the rows returned.
+  // through unchanged, so they may exceed the rows returned. A page that lost rows is marked, so
+  // an allPages walk does not stop at a page holding only other users' recordings.
   const filterPage = (page: RecordingsPage): RecordingsPage => {
     if (!Array.isArray(page.recordings)) return page;
     const visible = page.recordings.filter((r) => isVisibleTo(r, caller));
     const dropped = page.recordings.length - visible.length;
+    const filtered: RecordingsPage = { ...page, recordings: visible };
     if (dropped > 0) {
       logger?.warn("gateway: dropped list rows the caller neither owns nor attends", { dropped });
+      markRowsFiltered(filtered);
     }
-    return { ...page, recordings: visible };
+    return filtered;
   };
 
   /** Fetches the recording and records the decision; throws NOT_FOUND on deny or 404. */

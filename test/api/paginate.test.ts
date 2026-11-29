@@ -5,6 +5,7 @@ import {
   extractActivityLogs,
   extractAuditLogs,
   extractRecordings,
+  markRowsFiltered,
   MAX_PAGES,
 } from "../../src/api/paginate.js";
 import type { ActivityLogsPage, AuditLogsPage, RecordingsPage } from "../../src/api/types.js";
@@ -280,6 +281,77 @@ describe("collectPages stop signals", () => {
     expect(out.items).toHaveLength(1);
     expect(out.pagesFetched).toBe(2);
     expect(out.truncated).toBe(false);
+  });
+
+  describe("a page emptied by a filter (markRowsFiltered) is not the last page", () => {
+    /** Page `page` as the server sent it, with every row then removed by a filter. */
+    const emptied = (page: number, pagesCount: number, nextPage?: string | null) =>
+      markRowsFiltered({ ...recordingsPage(page, pagesCount, 2, nextPage), recordings: [] });
+
+    it("keeps walking past it and returns the later rows", async () => {
+      const fetchPage = pager({
+        0: recordingsPage(0, 4, 1),
+        1: emptied(1, 4),
+        2: emptied(2, 4),
+        3: recordingsPage(3, 4, 2),
+      });
+      const out = await collectPages({
+        fetchPage,
+        startPage: 0,
+        firstPage: 0,
+        maxItems: 100,
+        extract: extractRecordings,
+      });
+      expect(fetchPage.mock.calls.map((c) => c[0])).toEqual([0, 1, 2, 3]);
+      expect(out.items.map((r) => r.id)).toEqual(["rec-0-0", "rec-3-0", "rec-3-1"]);
+      expect(out.truncated).toBe(false);
+    });
+
+    it("still stops on pagesCount and on a missing nextPage", async () => {
+      const byCount = pager({ 0: emptied(0, 2, NEXT_URL), 1: emptied(1, 2, NEXT_URL) });
+      const counted = await collectPages({
+        fetchPage: byCount,
+        startPage: 0,
+        firstPage: 0,
+        maxItems: 100,
+        extract: extractRecordings,
+      });
+      expect(byCount.mock.calls.map((c) => c[0])).toEqual([0, 1]);
+      expect(counted).toEqual({ items: [], pagesFetched: 2, truncated: false });
+
+      const byNext = pager({ 0: emptied(0, 5, null) });
+      await collectPages({
+        fetchPage: byNext,
+        startPage: 0,
+        firstPage: 0,
+        maxItems: 100,
+        extract: extractRecordings,
+      });
+      expect(byNext).toHaveBeenCalledTimes(1);
+    });
+
+    it(`still stops after the hard cap of ${MAX_PAGES} pages`, async () => {
+      const fetchPage = vi.fn(async (page: number) => emptied(page, 1_000_000, NEXT_URL));
+      const out = await collectPages({
+        fetchPage,
+        startPage: 0,
+        firstPage: 0,
+        maxItems: 100,
+        extract: extractRecordings,
+      });
+      expect(fetchPage).toHaveBeenCalledTimes(MAX_PAGES);
+      expect(out).toEqual({ items: [], pagesFetched: MAX_PAGES, truncated: true });
+    });
+
+    it("the mark is invisible in JSON and in a spread copy", () => {
+      const page = emptied(0, 2);
+      expect(JSON.stringify(page)).toBe(JSON.stringify({ ...page }));
+      expect(Object.keys(page)).toEqual(Object.keys({ ...page }));
+      expect(extractRecordings(page).rowsFiltered).toBe(true);
+      expect(extractRecordings({ ...page }).rowsFiltered).toBeUndefined();
+      expect(extractRecordings(recordingsPage(0, 2, 0)).rowsFiltered).toBeUndefined();
+      expect(extractRecordings(undefined).rowsFiltered).toBeUndefined();
+    });
   });
 
   it("stops at maxItems mid-page and reports truncated", async () => {

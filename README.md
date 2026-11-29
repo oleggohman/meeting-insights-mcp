@@ -60,7 +60,18 @@ If the marketplace is already added, refresh it first:
 /plugin install meeting-insights@oleggohman-cc-things
 ```
 
-The plugin starts the bundled server (`dist/index.js`) with `node` and passes the six `MeetingInsights_*` variables from the environment Claude Code runs in. Export them in your shell profile before you start Claude Code:
+The plugin starts the bundled server (`dist/index.js`) with `node`. When you install or enable it, Claude Code (and the Claude desktop app) asks for its settings, so you do not need to export anything in your shell:
+
+- **Client ID** and **Client secret** (required). The secret is masked and kept in the system credential store (the macOS Keychain, for example), not in a settings file.
+- **Meeting Insights host** (default `emea.meetinginsights.com`) and **IAM (token) host** (default `iam.audiocodesaas.com`). Keep the defaults unless you use another region or installation.
+
+To change them later, open the plugin's settings in `/plugin`. The non-secret fields also appear in `/config`.
+
+`MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` remain optional environment variables: the plugin passes them through from the environment Claude Code runs in, if they are set.
+
+The plugin also installs the `meeting-insights` skill.
+
+Without the plugin (manual setup below), the server takes its settings from environment variables. Export them in your shell profile:
 
 ```sh
 export MeetingInsights_CLIENT_ID="<client id>"
@@ -68,8 +79,6 @@ export MeetingInsights_CLIENT_SECRET="<client secret>"
 export MeetingInsights_HOST="emea.meetinginsights.com"   # optional; this is the default (EMEA SaaS region)
 export MeetingInsights_IAM_HOST="iam.audiocodesaas.com"   # optional; this is the default
 ```
-
-The plugin also installs the `meeting-insights` skill.
 
 ### Manual setup
 

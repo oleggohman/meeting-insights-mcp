@@ -15,6 +15,7 @@ config → auth → api → tools / resources / prompts → server → index
 ```
 
 - `src/config.ts`: reads and validates the `MeetingInsights_*` env vars, the only config source. Pure: takes `env` as its argument.
+- As a plugin, `.mcp.json` fills the credential and host vars from the `userConfig` in `.claude-plugin/plugin.json` (`${user_config.*}`); `test/packaging.test.ts` keeps the two in sync.
 - `src/auth/token-manager.ts`: client-credentials token, cache, refresh, single-flight.
 - `src/api/`: HTTP core (`http.ts`: auth, 401 retry, 429 backoff, `redirect: "error"`, timeouts), errors, query building, paging, one typed method per operation.
 - `src/tools/`, `src/resources.ts`, `src/prompts.ts`: the MCP surface. They talk to the API only through the injected client.

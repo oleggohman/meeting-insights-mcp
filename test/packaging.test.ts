@@ -19,6 +19,36 @@ const ENV_VARS = [
   "MeetingInsights_LOG_LEVEL",
 ];
 
+const USER_CONFIG = {
+  client_id: {
+    type: "string",
+    title: "Client ID",
+    description:
+      "Client ID of the Meeting Insights API application (Admin Settings → Integrations → API Configuration)",
+    required: true,
+  },
+  client_secret: {
+    type: "string",
+    title: "Client secret",
+    description: "Client secret of that API application",
+    required: true,
+    sensitive: true,
+  },
+  host: {
+    type: "string",
+    title: "Meeting Insights host",
+    description:
+      "API host, e.g. emea.meetinginsights.com (EMEA SaaS). Change it for other regions or installations.",
+    default: "emea.meetinginsights.com",
+  },
+  iam_host: {
+    type: "string",
+    title: "IAM (token) host",
+    description: "Token endpoint host. Keep the default unless AudioCodes gave you another one.",
+    default: "iam.audiocodesaas.com",
+  },
+};
+
 function readJson(path: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(ROOT, path), "utf8")) as Record<string, unknown>;
 }
@@ -51,7 +81,25 @@ describe("Claude Code plugin manifest", () => {
     expect(VERSION).toBe(pkg.version);
   });
 
-  it(".mcp.json runs the bundle via node and passes all six vars with an empty default", () => {
+  it("plugin.json declares userConfig for the credentials and hosts", () => {
+    const manifest = readJson(".claude-plugin/plugin.json");
+    expect(manifest.userConfig).toEqual(USER_CONFIG);
+    const config = manifest.userConfig as Record<string, Record<string, unknown>>;
+    // Only the client secret is sensitive (masked, kept in the system credential store).
+    expect(
+      Object.entries(config)
+        .filter(([, v]) => v.sensitive === true)
+        .map(([k]) => k),
+    ).toEqual(["client_secret"]);
+    for (const [key, value] of Object.entries(config)) {
+      expect(key).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
+      expect(value.type).toBe("string");
+      expect(typeof value.title).toBe("string");
+      expect(typeof value.description).toBe("string");
+    }
+  });
+
+  it(".mcp.json runs the bundle via node and maps userConfig and env vars into the server env", () => {
     const mcp = readJson(".mcp.json") as {
       mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
     };
@@ -59,7 +107,22 @@ describe("Claude Code plugin manifest", () => {
     const server = mcp.mcpServers["meeting-insights"]!;
     expect(server.command).toBe("node");
     expect(server.args).toEqual(["${CLAUDE_PLUGIN_ROOT}/dist/index.js"]);
-    expect(server.env).toEqual(Object.fromEntries(ENV_VARS.map((v) => [v, `\${${v}:-}`])));
+    expect(server.env).toEqual({
+      MeetingInsights_CLIENT_ID: "${user_config.client_id}",
+      MeetingInsights_CLIENT_SECRET: "${user_config.client_secret}",
+      MeetingInsights_HOST: "${user_config.host}",
+      MeetingInsights_IAM_HOST: "${user_config.iam_host}",
+      MeetingInsights_TIMEOUT_MS: "${MeetingInsights_TIMEOUT_MS:-}",
+      MeetingInsights_LOG_LEVEL: "${MeetingInsights_LOG_LEVEL:-}",
+    });
+    expect(Object.keys(server.env).sort()).toEqual([...ENV_VARS].sort());
+  });
+
+  it("every ${user_config.X} in .mcp.json has a userConfig entry, and every entry is used", () => {
+    const raw = readFileSync(join(ROOT, ".mcp.json"), "utf8");
+    const referenced = new Set([...raw.matchAll(/\$\{user_config\.([^}]+)\}/g)].map((m) => m[1]!));
+    const declared = Object.keys(readJson(".claude-plugin/plugin.json").userConfig as object);
+    expect([...referenced].sort()).toEqual([...declared].sort());
   });
 
   it("skills/meeting-insights/SKILL.md frontmatter version matches package.json", () => {

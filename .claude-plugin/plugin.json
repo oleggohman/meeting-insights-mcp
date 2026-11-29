@@ -7,5 +7,32 @@
   },
   "homepage": "https://github.com/oleggohman/meeting-insights-mcp",
   "repository": "https://github.com/oleggohman/meeting-insights-mcp",
-  "license": "MIT"
+  "license": "MIT",
+  "userConfig": {
+    "client_id": {
+      "type": "string",
+      "title": "Client ID",
+      "description": "Client ID of the Meeting Insights API application (Admin Settings → Integrations → API Configuration)",
+      "required": true
+    },
+    "client_secret": {
+      "type": "string",
+      "title": "Client secret",
+      "description": "Client secret of that API application",
+      "required": true,
+      "sensitive": true
+    },
+    "host": {
+      "type": "string",
+      "title": "Meeting Insights host",
+      "description": "API host, e.g. emea.meetinginsights.com (EMEA SaaS). Change it for other regions or installations.",
+      "default": "emea.meetinginsights.com"
+    },
+    "iam_host": {
+      "type": "string",
+      "title": "IAM (token) host",
+      "description": "Token endpoint host. Keep the default unless AudioCodes gave you another one.",
+      "default": "iam.audiocodesaas.com"
+    }
+  }
 }

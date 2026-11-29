@@ -4,10 +4,10 @@
       "command": "node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/dist/index.js"],
       "env": {
-        "MeetingInsights_CLIENT_ID": "${MeetingInsights_CLIENT_ID:-}",
-        "MeetingInsights_CLIENT_SECRET": "${MeetingInsights_CLIENT_SECRET:-}",
-        "MeetingInsights_HOST": "${MeetingInsights_HOST:-}",
-        "MeetingInsights_IAM_HOST": "${MeetingInsights_IAM_HOST:-}",
+        "MeetingInsights_CLIENT_ID": "${user_config.client_id}",
+        "MeetingInsights_CLIENT_SECRET": "${user_config.client_secret}",
+        "MeetingInsights_HOST": "${user_config.host}",
+        "MeetingInsights_IAM_HOST": "${user_config.iam_host}",
         "MeetingInsights_TIMEOUT_MS": "${MeetingInsights_TIMEOUT_MS:-}",
         "MeetingInsights_LOG_LEVEL": "${MeetingInsights_LOG_LEVEL:-}"
       }

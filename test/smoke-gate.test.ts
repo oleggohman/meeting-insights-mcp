@@ -5,6 +5,7 @@ const NOW = Date.parse("2026-06-15T12:00:00Z");
 const TOKEN = "eyJFAKE-SMOKE-ACCESS-TOKEN";
 const CLIENT_ID = "fake-client-id-value";
 const CLIENT_SECRET = "fake-client-secret-value";
+const GATEWAY_SECRET = "fake-gateway-secret-0123456789abcdef-placeholder";
 const RECORDING_ID = "rec_fake_0123456789";
 const SUBJECT = "Top Secret Board Meeting";
 const UPN = "someone.private@example.com";
@@ -221,6 +222,27 @@ describe("smoke run (MI_LIVE=1, mocked fetch)", () => {
     expect(out.join("\n")).toMatch(/MeetingInsights_CLIENT_ID/);
     expect(out.join("\n")).not.toMatch(/MeetingInsights_HOST/);
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("stops before any network call when the environment holds a gateway config", async () => {
+    const global = vi.spyOn(globalThis, "fetch");
+    const { fetch, spy } = fakeFetch();
+    const env = {
+      ...FAKE_ENV,
+      MeetingInsights_MODE: "gateway",
+      MeetingInsights_GATEWAY_SECRET: GATEWAY_SECRET,
+      MeetingInsights_AUTH_JWKS_URL: "https://litellm.example.com/.well-known/jwks.json",
+      MeetingInsights_AUTH_ISSUER: "https://litellm.example.com",
+      MeetingInsights_AUTH_AUDIENCE: "meeting-insights",
+    };
+    const { code, out, all } = await run(env, fetch);
+    expect(code).toBe(1);
+    expect(out).toEqual([
+      "STEP config: ERROR smoke runs in local mode; unset MeetingInsights_MODE",
+    ]);
+    expect(all).not.toContain(GATEWAY_SECRET);
+    expect(spy).not.toHaveBeenCalled();
+    expect(global).not.toHaveBeenCalled();
   });
 
   it("reports a token failure without printing the secret", async () => {

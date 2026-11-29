@@ -101,6 +101,11 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
     log(`STEP config: ERROR CONFIG (${config.errors.join("; ")})`);
     return 1;
   }
+  // The steps drive the full local tool set; a gateway config never builds that server.
+  if (config.mode === "gateway") {
+    log("STEP config: ERROR smoke runs in local mode; unset MeetingInsights_MODE");
+    return 1;
+  }
 
   const now = options.now ?? Date.now;
   const fetch = options.fetch ?? globalThis.fetch;

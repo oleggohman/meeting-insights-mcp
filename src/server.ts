@@ -107,7 +107,7 @@ function assertGatewayDeps(deps: ServerDeps, caller: string): void {
 
 /**
  * The unscoped API in gateway mode only for a configured admin: the caller must be in the
- * gateway config's admin list (exact, already lower-cased match).
+ * gateway config's admin list (exact match; both are canonical, see `canonicalEmail`).
  */
 function assertGatewayAdminDeps(deps: ServerDeps, caller: string): void {
   const { config } = deps;

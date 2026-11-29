@@ -77,7 +77,7 @@ The existing API key settings (`MeetingInsights_CLIENT_ID`, `_CLIENT_SECRET`, `_
 | Tool / resource | Rule |
 |---|---|
 | `list_recordings`, `list_recordings_with_insights` | Served through the per-user endpoints `/recordings/user/{email}` and `/recordings/insights/user/{email}`; other filters still apply within that set. |
-| `list_user_recordings`, `list_user_recordings_with_insights` | `upn` must equal the caller (case-insensitive), else a "not permitted" tool error. |
+| `list_user_recordings`, `list_user_recordings_with_insights` | `upn` must equal the caller (ASCII case-insensitive), else a "not permitted" tool error. |
 | `get_recording`, `get_recording_insights`, `get_insight_content`, `get_template_content`, `get_transcript` | Allowed only when the caller is the recording's owner (`meetingOwner.email`) or in `participants[].email`, checked with `GET /recordings/{id}` before the call. Otherwise the same error as a missing recording (`RESOURCE_NOT_FOUND`). |
 | `get_audit_logs`, `get_system_activity_logs`, `get_api_activity_logs` | Not registered (absent from `tools/list`); a call is refused. |
 | `check_connection` | Allowed; reports `mode: "gateway"` and the caller email; scope probes as today. |

@@ -69,7 +69,7 @@
   - **Access cache**: created once per gateway process (`createAccessCache({ttlMs: 60_000, maxEntries: 500, now})`) and passed into each `createScopedApi`; keyed `Map<caller, Map<recordingId, entry>>`; caches allow/deny and the insight/template id sets.
 - **check_connection in gateway mode**: `ToolContext` gains `access`; the report adds `mode: "gateway"` and `caller`; the vtt probe uses the scoped API (the caller's first recording); the monitor probe reports `UNTESTED (not available in gateway mode)`. The host names stay visible (documented).
 - **HTTP handling**: route before building anything — `GET /healthz` → 200 `ok`; `GET`/`DELETE /mcp` → 405; other paths → 404; `POST /mcp`: secret, then token (401 + `WWW-Authenticate: Bearer` + generic JSON-RPC error body), then read the body up to 1 MB (413 above; invalid JSON → 400 with JSON-RPC -32700), then a new `StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true})` and `McpServer`, `await server.connect(transport)`, `await transport.handleRequest(req, res, parsedBody)`, and close both on `res` `close`. Never log tokens, the secret or emails at info level.
-- **Docker** (built and run on labdock per CLAUDE.md: `docker --context labdock`): `Dockerfile` (`node:22-alpine`, copy `dist/index.js` and `package.json`, `USER node`, `ENV MeetingInsights_MODE=gateway`, `EXPOSE 8080`, `HEALTHCHECK` with `wget -qO- http://127.0.0.1:8080/healthz`), `.dockerignore`, `examples/gateway/docker-compose.yml` (external `litellm-net` network, no published host port), `examples/gateway/litellm-config.yaml` (guardrail + `meeting_insights` http + `static_headers` secret from `os.environ`).
+- **Docker** (built and run on labdock per CLAUDE.md: `docker --context labdock`): `Dockerfile` (`node:22-alpine`, copy `dist/index.js` and `package.json`, `USER node`, `ENV MeetingInsights_MODE=gateway`, `EXPOSE 8080`, `HEALTHCHECK` with node `fetch` to `/healthz`, no curl/wget), `.dockerignore`, `examples/gateway/docker-compose.yml` (external `litellm-net` network, no published host port), `examples/gateway/litellm-config.yaml` (guardrail + `meeting_insights` http + `static_headers` secret from `os.environ`).
 
 ## What Goes Where
 - **Implementation Steps** (`[ ]`): code, tests, Docker files, docs in this repo.
@@ -162,12 +162,13 @@
 **Files:**
 - Create: `Dockerfile`, `.dockerignore`
 - Create: `examples/gateway/docker-compose.yml`, `examples/gateway/litellm-config.yaml`
-- Modify: `test/packaging.test.ts`
+- Create: `examples/gateway/.env.example` (placeholders only; `.gitignore` gains `!.env.example`)
+- Modify: `test/packaging.test.ts`, `.gitignore`
 
-- [ ] write tests first (static): non-root, `MeetingInsights_MODE=gateway`, only `dist/index.js` and `package.json` copied, `HEALTHCHECK` with wget; compose uses the external `litellm-net` network and publishes no host port; the LiteLLM example has the `mcp_jwt_signer` guardrail (`pre_mcp_call`), the `meeting_insights` http entry and the `X-MeetingInsights-Gateway-Secret` static header from `os.environ`; only placeholder values
-- [ ] write the files
-- [ ] `docker --context labdock build`, run with placeholder settings and a placeholder JWKS URL, confirm `/healthz` answers, then remove the container and image on labdock
-- [ ] run tests — must pass before task 8
+- [x] write tests first (static): non-root, `MeetingInsights_MODE=gateway`, only `dist/index.js` and `package.json` (+ `LICENSE`, `THIRD_PARTY_NOTICES`) copied, exact `node:22.x.y-alpineX.Y` tag, `HEALTHCHECK` with node `fetch` (no curl/wget), no secrets baked in, `.dockerignore` excludes `.env*`; compose uses the external `litellm-net` network and publishes no host port; the LiteLLM example has the `mcp_jwt_signer` guardrail (`pre_mcp_call`), the `meeting_insights` http entry and the `X-MeetingInsights-Gateway-Secret` static header from `os.environ`; only placeholder values
+- [x] write the files
+- [x] `docker --context labdock build`, run with placeholder settings and a placeholder JWKS URL, confirm `/healthz` answers, then remove the container and image on labdock (also checked: uid 1000 `node`, HEALTHCHECK healthy, POST /mcp without secret → 401, SIGTERM exit 0)
+- [x] run tests — must pass before task 8
 
 ### Task 8: Version 0.3.0, notices and bundle
 

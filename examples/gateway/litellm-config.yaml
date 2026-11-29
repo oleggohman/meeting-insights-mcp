@@ -1,0 +1,30 @@
+# Snippet to merge into the LiteLLM proxy config.yaml.
+#
+# The mcp_jwt_signer guardrail signs every MCP call with a short-lived RS256 JWT
+# carrying the LiteLLM user's email; the server verifies it against
+# http://litellm:4000/.well-known/jwks.json. issuer and audience must equal
+# MeetingInsights_AUTH_ISSUER and MeetingInsights_AUTH_AUDIENCE.
+#
+# The guardrail signs calls to every HTTP MCP server, so the server also requires
+# the gateway secret, which LiteLLM sends only to meeting_insights. Set
+# MEETING_INSIGHTS_GATEWAY_SECRET in LiteLLM's environment to the same value as
+# MeetingInsights_GATEWAY_SECRET.
+#
+# Each user must call LiteLLM with their own key or SSO identity, never the
+# master key: the signed email decides which meetings they see.
+guardrails:
+  - guardrail_name: "mcp-jwt-signer"
+    litellm_params:
+      guardrail: mcp_jwt_signer
+      mode: "pre_mcp_call"
+      default_on: true
+      issuer: "https://litellm.internal"
+      audience: "meeting-insights"
+      ttl_seconds: 300
+
+mcp_servers:
+  meeting_insights:
+    url: "http://meeting-insights:8080/mcp"
+    transport: "http"
+    static_headers:
+      X-MeetingInsights-Gateway-Secret: "os.environ/MEETING_INSIGHTS_GATEWAY_SECRET"

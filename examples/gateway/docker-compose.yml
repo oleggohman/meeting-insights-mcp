@@ -1,0 +1,26 @@
+# Meeting Insights MCP in gateway mode, next to an existing LiteLLM.
+#
+#   cp .env.example .env   # then fill in the API keys and a long random secret
+#   docker compose up -d --build
+#
+# The container joins LiteLLM's Docker network and publishes no host port:
+# only LiteLLM reaches it, at http://meeting-insights:8080/mcp.
+services:
+  meeting-insights:
+    build:
+      context: ../..
+    image: meeting-insights-mcp:gateway
+    restart: unless-stopped
+    env_file:
+      - .env
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - litellm-net
+
+networks:
+  litellm-net:
+    external: true

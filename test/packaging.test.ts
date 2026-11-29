@@ -307,3 +307,145 @@ describe("dist/index.js bundle", () => {
     }, 20_000);
   });
 });
+
+describe("gateway Docker image and examples", () => {
+  const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
+  /** Non-comment, non-blank lines with line continuations joined. */
+  const instructions = (text: string): string[] =>
+    text
+      .replace(/\\\n/g, " ")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+
+  describe("Dockerfile", () => {
+    // Read lazily, so a missing file fails these tests and not the whole suite.
+    const dockerfile = (): string[] => instructions(read("Dockerfile"));
+    const keyword = (name: string): string[] =>
+      dockerfile().filter((line) => line.toUpperCase().startsWith(`${name} `));
+
+    it("builds on an exactly pinned Node 22 Alpine tag", () => {
+      expect(keyword("FROM")).toHaveLength(1);
+      expect(keyword("FROM")[0]).toMatch(/^FROM node:22\.\d+\.\d+-alpine\d+\.\d+$/);
+    });
+
+    it("copies only the bundle, package.json and the licence files, never .env", () => {
+      expect(keyword("ADD")).toEqual([]);
+      const sources = keyword("COPY").flatMap((line) => {
+        const parts = line
+          .split(/\s+/)
+          .slice(1)
+          .filter((part) => !part.startsWith("--"));
+        return parts.slice(0, -1);
+      });
+      expect(sources.sort()).toEqual(
+        ["LICENSE", "THIRD_PARTY_NOTICES", "dist/index.js", "package.json"].sort(),
+      );
+      // A .env path anywhere (not `process.env` in the health check).
+      expect(dockerfile().join("\n")).not.toMatch(/(?:^|[\s/"'])\.env\b/m);
+    });
+
+    it("runs as the non-root node user in gateway mode on port 8080", () => {
+      expect(keyword("USER")).toEqual(["USER node"]);
+      expect(keyword("ENV")).toContain("ENV MeetingInsights_MODE=gateway");
+      expect(keyword("EXPOSE")).toEqual(["EXPOSE 8080"]);
+      expect(keyword("CMD")).toEqual(['CMD ["node", "dist/index.js"]']);
+      // USER comes before the command, so nothing runs as root at runtime.
+      const lines = dockerfile();
+      const userAt = lines.findIndex((line) => line.startsWith("USER "));
+      const cmdAt = lines.findIndex((line) => line.startsWith("CMD "));
+      expect(userAt).toBeGreaterThan(-1);
+      expect(userAt).toBeLessThan(cmdAt);
+    });
+
+    it("health-checks /healthz with node fetch, without curl or wget", () => {
+      const [healthcheck] = keyword("HEALTHCHECK");
+      expect(healthcheck).toBeDefined();
+      expect(healthcheck).toContain('CMD ["node", "-e"');
+      expect(healthcheck).toContain("fetch(");
+      expect(healthcheck).toContain("/healthz");
+      expect(dockerfile().join("\n")).not.toMatch(/\b(curl|wget)\b/);
+    });
+
+    it("bakes in no credentials or gateway settings", () => {
+      const env = keyword("ENV").join("\n") + keyword("ARG").join("\n");
+      expect(env).not.toMatch(
+        /CLIENT_ID|CLIENT_SECRET|GATEWAY_SECRET|AUTH_JWKS_URL|AUTH_ISSUER|AUTH_AUDIENCE|_HOST=/,
+      );
+    });
+  });
+
+  it(".dockerignore keeps secrets, git data, local tooling and node_modules out of the context", () => {
+    const entries = instructions(read(".dockerignore"));
+    for (const entry of [".env", ".env.*", "**/.env", "**/.env.*", ".git", ".claude", ".boost"]) {
+      expect(entries, entry).toContain(entry);
+    }
+    expect(entries).toContain("node_modules");
+  });
+
+  describe("examples/gateway", () => {
+    it("docker-compose.yml joins the external litellm-net network and publishes no host port", () => {
+      const compose = read("examples/gateway/docker-compose.yml");
+      expect(compose).toMatch(/^ {2}meeting-insights:$/m);
+      expect(compose).toMatch(/^networks:\n {2}litellm-net:\n {4}external: true$/m);
+      expect(compose).toMatch(/^ {4}networks:\n {6}- litellm-net$/m);
+      expect(compose).not.toMatch(/^\s*ports:/m);
+      expect(compose).toMatch(/^ {4}env_file:\n {6}- \.env$/m);
+    });
+
+    it("litellm-config.yaml signs calls with mcp_jwt_signer and sends the gateway secret from os.environ", () => {
+      const config = read("examples/gateway/litellm-config.yaml");
+      expect(config).toMatch(/guardrail: mcp_jwt_signer$/m);
+      expect(config).toMatch(/mode: "pre_mcp_call"$/m);
+      expect(config).toMatch(/issuer: "https:\/\/litellm\.internal"$/m);
+      expect(config).toMatch(/audience: "meeting-insights"$/m);
+      expect(config).toMatch(/^ {2}meeting_insights:$/m);
+      expect(config).toMatch(/url: "http:\/\/meeting-insights:8080\/mcp"$/m);
+      expect(config).toMatch(/transport: "http"$/m);
+      expect(config).toMatch(
+        /static_headers:\n\s+X-MeetingInsights-Gateway-Secret: "os\.environ\/MEETING_INSIGHTS_GATEWAY_SECRET"$/m,
+      );
+    });
+
+    it(".env.example matches the LiteLLM example and holds placeholders only", () => {
+      const lines = instructions(read("examples/gateway/.env.example"));
+      const env = Object.fromEntries(
+        lines.map((line) => {
+          const at = line.indexOf("=");
+          return [line.slice(0, at), line.slice(at + 1)];
+        }),
+      );
+      expect(Object.keys(env).sort()).toEqual(
+        [
+          "MeetingInsights_AUTH_AUDIENCE",
+          "MeetingInsights_AUTH_ISSUER",
+          "MeetingInsights_AUTH_JWKS_URL",
+          "MeetingInsights_CLIENT_ID",
+          "MeetingInsights_CLIENT_SECRET",
+          "MeetingInsights_GATEWAY_SECRET",
+          "MeetingInsights_HOST",
+          "MeetingInsights_IAM_HOST",
+        ].sort(),
+      );
+      expect(env.MeetingInsights_AUTH_JWKS_URL).toBe("http://litellm:4000/.well-known/jwks.json");
+      expect(env.MeetingInsights_AUTH_ISSUER).toBe("https://litellm.internal");
+      expect(env.MeetingInsights_AUTH_AUDIENCE).toBe("meeting-insights");
+      expect(env.MeetingInsights_HOST).toBe(DEFAULT_HOST);
+      expect(env.MeetingInsights_IAM_HOST).toBe(DEFAULT_IAM_HOST);
+      for (const key of [
+        "MeetingInsights_CLIENT_ID",
+        "MeetingInsights_CLIENT_SECRET",
+        "MeetingInsights_GATEWAY_SECRET",
+      ]) {
+        expect(env[key], key).toMatch(/^<[a-z0-9 -]+>$/);
+      }
+    });
+
+    it("the .env.example file is not git-ignored, a real .env next to it is", () => {
+      const check = (path: string): number =>
+        spawnSync("git", ["check-ignore", "-q", path], { cwd: ROOT }).status ?? -1;
+      expect(check("examples/gateway/.env.example")).toBe(1);
+      expect(check("examples/gateway/.env")).toBe(0);
+    });
+  });
+});

@@ -1,0 +1,19 @@
+# Only package.json, LICENSE, THIRD_PARTY_NOTICES and dist/index.js are copied;
+# keep everything else, above all secrets, out of the build context.
+.env
+.env.*
+**/.env
+**/.env.*
+.git
+.claude
+.boost
+node_modules
+coverage
+docs
+examples
+scripts
+skills
+src
+test
+*.log
+.DS_Store

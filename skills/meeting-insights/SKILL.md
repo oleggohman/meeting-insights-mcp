@@ -1,6 +1,6 @@
 ---
 name: meeting-insights
-version: 0.1.0
+version: 0.2.0
 description: Use for questions about recorded meetings, their summaries, action items, decisions, transcripts or Meeting Insights audit logs, and before using or debugging any meeting-insights MCP tool.
 ---
 

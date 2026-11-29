@@ -334,6 +334,16 @@ describe("lists", () => {
     await expect(scoped.listRecordings()).resolves.toEqual({ pageRecord: undefined });
   });
 
+  // A 2xx with an empty or `null` body reaches the scoped API as undefined/null.
+  it.each([null, undefined, "", "text", 42])("a list body %j is an empty page", async (body) => {
+    const { scoped, api } = setup();
+    api.listUserRecordings = async () => body as never;
+    api.listUserRecordingsWithInsights = async () => body as never;
+    await expect(scoped.listRecordings()).resolves.toEqual({ recordings: [] });
+    await expect(scoped.listUserRecordings(CALLER)).resolves.toEqual({ recordings: [] });
+    await expect(scoped.listRecordingsWithInsights()).resolves.toEqual({ recordings: [] });
+  });
+
   it("drops rows whose emails are not strings", async () => {
     const odd: Recording = {
       ...recording("rec-odd"),
@@ -639,6 +649,42 @@ describe("insight and template binding", () => {
     await scoped.getInsightContent("rec-owned", "sum_rec-owned");
     expect(methods()).toEqual(["getRecording", "getRecordingWithInsights", "getInsightContent"]);
   });
+
+  it.each([null, undefined, "", "text", 42, []])(
+    "a recording body %j is NOT_FOUND on every by-id path and is not cached",
+    async (body) => {
+      const { scoped, api, cache } = setup();
+      api.getRecording = async () => body as never;
+      for (const attempt of [
+        () => scoped.getRecording("rec-owned"),
+        () => scoped.getRecordingWithInsights("rec-owned"),
+        () => scoped.getInsightContent("rec-owned", "sum_rec-owned"),
+        () => scoped.getTemplateContent("rec-owned", "tpl_out_rec-owned"),
+        () => scoped.getTranscript("rec-owned"),
+        () => scoped.probeTranscript("rec-owned"),
+      ]) {
+        expect(await rejection(attempt())).toBe(NOT_FOUND);
+      }
+      // Not a decision about the caller: the next request asks again.
+      expect(cache.get(CALLER, "rec-owned")).toBeUndefined();
+    },
+  );
+
+  it.each([null, undefined, "", "text", 42, []])(
+    "an insights body %j is NOT_FOUND and caches no id sets",
+    async (body) => {
+      const { scoped, api, cache } = setup();
+      api.getRecordingWithInsights = async () => body as never;
+      expect(await rejection(scoped.getRecordingWithInsights("rec-owned"))).toBe(NOT_FOUND);
+      expect(await rejection(scoped.getInsightContent("rec-owned", "sum_rec-owned"))).toBe(
+        NOT_FOUND,
+      );
+      expect(await rejection(scoped.getTemplateContent("rec-owned", "tpl_out_rec-owned"))).toBe(
+        NOT_FOUND,
+      );
+      expect(cache.get(CALLER, "rec-owned")).toEqual({ allowed: true });
+    },
+  );
 
   it("a renewed decision does not carry the old id sets: a new insight id is served", async () => {
     const { scoped, api } = setup();

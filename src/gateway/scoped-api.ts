@@ -91,6 +91,15 @@ function templateIdsOf(recording: Recording): Set<string> {
 const isNotFound = (error: unknown) =>
   error instanceof MeetingInsightsError && error.status === 404;
 
+/**
+ * A 2xx with an empty, `null` or non-object body is not a recording: NOT_FOUND, the same as
+ * every other by-id failure (never a raw TypeError). Callers do not cache it as a decision.
+ */
+function requireRecording(body: unknown): Recording {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw NOT_FOUND;
+  return body as Recording;
+}
+
 /** Runs an underlying call and maps any 404 to the fixed NOT_FOUND. */
 async function hide404<T>(call: () => Promise<T>): Promise<T> {
   try {
@@ -122,6 +131,8 @@ export function createScopedApi(
   // through unchanged, so they may exceed the rows returned. A page that lost rows is marked, so
   // an allPages walk does not stop at a page holding only other users' recordings.
   const filterPage = (page: RecordingsPage): RecordingsPage => {
+    // An empty, `null` or non-object body carries no rows: an empty page.
+    if (typeof page !== "object" || page === null) return { recordings: [] };
     if (!Array.isArray(page.recordings)) return page;
     const visible = page.recordings.filter((r) => isVisibleTo(r, caller));
     const dropped = page.recordings.length - visible.length;
@@ -135,9 +146,9 @@ export function createScopedApi(
 
   /** Fetches the recording and records the decision; throws NOT_FOUND on deny or 404. */
   const lookup = async (id: string): Promise<{ recording: Recording; entry: AccessEntry }> => {
-    let recording: Recording;
+    let body: unknown;
     try {
-      recording = await api.getRecording(id);
+      body = await api.getRecording(id);
     } catch (error) {
       // Only a 404 is a decision; other failures (timeout, 5xx, 403) pass through uncached.
       if (isNotFound(error)) {
@@ -146,6 +157,7 @@ export function createScopedApi(
       }
       throw error;
     }
+    const recording = requireRecording(body);
     if (!isVisibleTo(recording, caller)) {
       cache.set(caller, id, { allowed: false });
       throw NOT_FOUND;
@@ -177,11 +189,14 @@ export function createScopedApi(
     return entry;
   };
 
+  const insightsOf = async (id: string): Promise<Recording> =>
+    requireRecording(await hide404(() => api.getRecordingWithInsights(id)));
+
   /** Access check plus the recording's insight/template id sets (fetched once, then cached). */
   const boundIds = async (id: string): Promise<AccessEntry> => {
     const entry = await assertAccess(id);
     if (entry.insightIds && entry.templateIds) return entry;
-    return storeIds(id, await hide404(() => api.getRecordingWithInsights(id)));
+    return storeIds(id, await insightsOf(id));
   };
 
   const refuse = async (): Promise<never> => {
@@ -205,7 +220,7 @@ export function createScopedApi(
     getRecording: async (id) => (await lookup(id)).recording,
     getRecordingWithInsights: async (id) => {
       await assertAccess(id);
-      const recording = await hide404(() => api.getRecordingWithInsights(id));
+      const recording = await insightsOf(id);
       storeIds(id, recording);
       return recording;
     },

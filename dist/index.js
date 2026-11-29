@@ -40693,6 +40693,10 @@ function templateIdsOf(recording) {
   return ids;
 }
 var isNotFound = (error62) => error62 instanceof MeetingInsightsError && error62.status === 404;
+function requireRecording(body) {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw NOT_FOUND;
+  return body;
+}
 async function hide404(call2) {
   try {
     return await call2();
@@ -40708,6 +40712,7 @@ function createScopedApi(api, callerEmail, options) {
     if (canonicalEmail(upn) !== caller) throw NOT_PERMITTED;
   };
   const filterPage = (page) => {
+    if (typeof page !== "object" || page === null) return { recordings: [] };
     if (!Array.isArray(page.recordings)) return page;
     const visible = page.recordings.filter((r) => isVisibleTo(r, caller));
     const dropped = page.recordings.length - visible.length;
@@ -40719,9 +40724,9 @@ function createScopedApi(api, callerEmail, options) {
     return filtered;
   };
   const lookup = async (id) => {
-    let recording;
+    let body;
     try {
-      recording = await api.getRecording(id);
+      body = await api.getRecording(id);
     } catch (error62) {
       if (isNotFound(error62)) {
         cache2.set(caller, id, { allowed: false });
@@ -40729,6 +40734,7 @@ function createScopedApi(api, callerEmail, options) {
       }
       throw error62;
     }
+    const recording = requireRecording(body);
     if (!isVisibleTo(recording, caller)) {
       cache2.set(caller, id, { allowed: false });
       throw NOT_FOUND;
@@ -40754,10 +40760,11 @@ function createScopedApi(api, callerEmail, options) {
     if (cache2.get(caller, id)?.allowed) cache2.update(caller, id, entry);
     return entry;
   };
+  const insightsOf = async (id) => requireRecording(await hide404(() => api.getRecordingWithInsights(id)));
   const boundIds = async (id) => {
     const entry = await assertAccess(id);
     if (entry.insightIds && entry.templateIds) return entry;
-    return storeIds(id, await hide404(() => api.getRecordingWithInsights(id)));
+    return storeIds(id, await insightsOf(id));
   };
   const refuse = async () => {
     throw NOT_PERMITTED;
@@ -40777,7 +40784,7 @@ function createScopedApi(api, callerEmail, options) {
     getRecording: async (id) => (await lookup(id)).recording,
     getRecordingWithInsights: async (id) => {
       await assertAccess(id);
-      const recording = await hide404(() => api.getRecordingWithInsights(id));
+      const recording = await insightsOf(id);
       storeIds(id, recording);
       return recording;
     },

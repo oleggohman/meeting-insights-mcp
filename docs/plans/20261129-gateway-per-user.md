@@ -106,7 +106,7 @@
 - Create: `src/gateway/scoped-api.ts`, `src/gateway/access-cache.ts`
 - Create: `test/gateway/scoped-api.test.ts`, `test/gateway/access-cache.test.ts`
 
-- [ ] write tests first with a fake underlying API recording every call:
+- [x] write tests first with a fake underlying API recording every call:
   - lists rewrite to the user endpoints with the caller email and the other filters preserved; foreign rows in a list response are dropped (and counted)
   - `upn` = caller (any case) allowed; other `upn` refused with the "not permitted in gateway mode" text and no "Required scopes" line, without calling the API
   - owner allowed; participant allowed; neither → `NOT_FOUND`; missing `meetingOwner`/`participants` → `NOT_FOUND`
@@ -115,9 +115,9 @@
   - `getRecording` makes one underlying call (returns the lookup result)
   - insight id from another recording (not in this recording's `system*[].id`) → `NOT_FOUND`; a nested meeting-prep id is accepted; template id must be a `systemTemplates[].id` (not the `templateId` field)
   - log methods always refused
-- [ ] write access-cache tests: hit within TTL; expiry after 60 s (fake clock); size bound evicts oldest; one caller's entry never serves another caller
-- [ ] implement `createAccessCache(...)` and `createScopedApi(api, caller, {cache})` (brand the returned object so `createServer` can tell it is scoped)
-- [ ] run tests — must pass before task 4
+- [x] write access-cache tests: hit within TTL; expiry after 60 s (fake clock); size bound evicts oldest; one caller's entry never serves another caller
+- [x] implement `createAccessCache(...)` and `createScopedApi(api, caller, {cache})` (brand the returned object so `createServer` can tell it is scoped)
+- [x] run tests — must pass before task 4
 
 ### Task 4: Mode-aware server registration and check_connection
 

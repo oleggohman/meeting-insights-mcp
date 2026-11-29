@@ -12,7 +12,8 @@ export const ERROR_CODES = [
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /** Local codes for failures the API itself does not describe. */
-export type LocalErrorCode = "HTTP_ERROR" | "TOKEN_ENDPOINT_BLOCKED" | "TIMEOUT" | "NETWORK_ERROR";
+export type LocalErrorCode =
+  "HTTP_ERROR" | "TOKEN_ENDPOINT_BLOCKED" | "TIMEOUT" | "NETWORK_ERROR" | "NOT_PERMITTED";
 
 export interface MeetingInsightsErrorInit {
   /** Spec code, local code, or any other code string the server returned. */

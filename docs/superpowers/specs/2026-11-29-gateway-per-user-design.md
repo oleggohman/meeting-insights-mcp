@@ -22,7 +22,7 @@ AudioCodes does not offer user-scoped Integration API tokens (tested 2026-11-29:
 
 - No changes to LiteLLM's code and no LiteLLM plugin. (LiteLLM gets configuration only — see "LiteLLM configuration".)
 - No Okta, Entra ID or other IdP validation inside the MCP; no use of groups, roles or other claims.
-- No admin or "see everything" role in gateway mode.
+- ~~No admin or "see everything" role in gateway mode.~~ Replaced after e2e, see "Change after e2e: optional admin callers".
 - No user-scoped AudioCodes tokens.
 
 ## Anti-goals (failure even if it "works")
@@ -133,6 +133,17 @@ The MCP container runs on the LiteLLM network with the API keys and the three `M
 - **Email = UPN:** no alias mapping (the rule is "LiteLLM email only"). A user whose LiteLLM/Okta email differs from their Meeting Insights UPN sees empty lists and "not found" — documented as a limitation; `check_connection` shows the caller email so it is easy to spot.
 - **Replay protection:** gateway secret header in addition to the token (see Identity).
 - **Missing `email` claim:** the end-to-end check runs against the user's local LiteLLM (test user created there, `mcp_jwt_signer` guardrail enabled together with the user once the code is ready). If the signed token carries no `email` for a normal virtual-key or SSO user, the work stops and is reported; no fallback to `sub` or other claims.
+
+## Change after e2e: optional admin callers (user request)
+
+Replaces the "no admin role" non-goal.
+
+- `MeetingInsights_GATEWAY_ADMIN_EMAILS` (optional, gateway mode only): comma-separated emails, trimmed and lower-cased, empty entries dropped; every entry must look like an email (exactly one `@`, non-empty local part and domain, no whitespace), else a config error naming the variable. Default empty: nobody is admin. No real address is ever committed; docs and tests use `admin@example.com`.
+- A caller whose verified JWT `email` (trimmed, lower-cased) exactly equals a listed entry is served like local mode: the org-wide API, all 13 tools including the log tools, all 4 prompts including `audit_review`, unfiltered resources. `ServerDeps.access` is `{mode: "gateway-admin", caller}`; `check_connection` reports `mode: "gateway-admin"` and the caller and runs the local probes.
+- The decision is made in `buildRequestDeps` (`src/gateway/http.ts`) only. `createServer` accepts gateway-admin access only with a gateway config whose admin list contains the caller, and still refuses an unscoped API in plain gateway mode.
+- Discovery requests (no token, or a signed token without `email`) never reach `buildRequestDeps` and are never admin. Plus-tags, other subdomains and look-alike characters do not match.
+- Logged at info as "admin caller" once per request, without the email (email at debug only).
+- Trust: the email is only as trustworthy as LiteLLM's user records; whoever can edit LiteLLM users can become an admin. Documented in the README.
 
 ## Open for the builder
 - Exact `jose` API usage, JWKS cache sizing, and HTTP server wiring are the builder's call.

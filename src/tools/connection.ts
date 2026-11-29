@@ -27,8 +27,8 @@ export interface ScopeResult {
 
 export interface ConnectionReport {
   /** Gateway mode only, before the hosts. */
-  mode?: "gateway";
-  /** Gateway mode only: the caller email the scoped API answers for. */
+  mode?: "gateway" | "gateway-admin";
+  /** Gateway mode only: the caller email the server answers for. */
   caller?: string;
   hosts: { api: string; iam: string };
   token: { status: "OK" | "ERROR"; error?: string } & Partial<{
@@ -119,8 +119,9 @@ async function probeVtt(ctx: ToolContext): Promise<ScopeResult> {
 export async function checkConnection(ctx: ToolContext): Promise<ConnectionReport> {
   const gateway = ctx.access.mode === "gateway";
   // Local mode keeps its exact report shape; gateway mode leads with the mode and the caller.
+  // An admin caller gets the local probes (org-wide lists and the audit log).
   const identity: Pick<ConnectionReport, "mode" | "caller"> =
-    ctx.access.mode === "gateway" ? { mode: "gateway", caller: ctx.access.caller } : {};
+    ctx.access.mode === "local" ? {} : { mode: ctx.access.mode, caller: ctx.access.caller };
   const labels = probesFor(ctx);
   const hosts = { api: ctx.config.host, iam: ctx.config.iamHost };
   try {
@@ -187,16 +188,31 @@ const GATEWAY_DESCRIPTION =
   "there is none); extapi/monitor/r is always UNTESTED, the log tools are not available in " +
   "gateway mode. Returns no meeting content.";
 
+// A gateway admin caller sees everything, so the probes are the local ones.
+const ADMIN_DESCRIPTION =
+  "Checks the Meeting Insights API connection in gateway mode for an admin caller: the mode " +
+  "(gateway-admin, all data, like local mode), the caller email, configured hosts, bearer " +
+  "token expiry (never the token itself) and one probe per scope, each reported as OK, " +
+  "FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings), " +
+  "extapi/insights/r (GET /recordings/insights, also needs metadata), extapi/monitor/r " +
+  "(GET /auditLogs, last hour) and extapi/vtt/r (transcript status of the first recording " +
+  "with a Ready transcript; untested if there is none). Returns no meeting content.";
+
 export function registerConnectionTool(
   server: McpServer,
   run: ToolRunner,
-  options: { gateway?: boolean } = {},
+  options: { gateway?: boolean; admin?: boolean } = {},
 ): void {
+  const description = options.gateway
+    ? GATEWAY_DESCRIPTION
+    : options.admin
+      ? ADMIN_DESCRIPTION
+      : LOCAL_DESCRIPTION;
   server.registerTool(
     "check_connection",
     {
       title: "Check Meeting Insights connection",
-      description: options.gateway ? GATEWAY_DESCRIPTION : LOCAL_DESCRIPTION,
+      description,
       // No arguments, but still strict: an unknown one is a validation error like on every tool.
       inputSchema: strictInput({}),
       annotations: READ_ONLY_ANNOTATIONS,

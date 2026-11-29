@@ -26,9 +26,13 @@ export type TokenSource = Pick<TokenManager, "getToken" | "status">;
 /**
  * Who the server answers for. Local (stdio): whoever holds the API keys sees everything.
  * Gateway: one caller (email); the API must be the caller's scoped API.
+ * Gateway-admin: a caller listed in MeetingInsights_GATEWAY_ADMIN_EMAILS; sees everything, like
+ * local mode, with the org-wide API. Only buildRequestDeps (gateway/http.ts) may choose it.
  */
 export type Access =
-  { readonly mode: "local" } | { readonly mode: "gateway"; readonly caller: string };
+  | { readonly mode: "local" }
+  | { readonly mode: "gateway"; readonly caller: string }
+  | { readonly mode: "gateway-admin"; readonly caller: string };
 
 const LOCAL: Access = Object.freeze({ mode: "local" });
 
@@ -101,16 +105,31 @@ function assertGatewayDeps(deps: ServerDeps, caller: string): void {
   if (!isScopedApi(deps.api)) throw new Error("createServer: gateway mode needs a scoped API");
 }
 
+/**
+ * The unscoped API in gateway mode only for a configured admin: the caller must be in the
+ * gateway config's admin list (exact, already lower-cased match).
+ */
+function assertGatewayAdminDeps(deps: ServerDeps, caller: string): void {
+  const { config } = deps;
+  if (!config.ok || config.mode !== "gateway") {
+    throw new Error("createServer: gateway-admin mode needs a valid gateway config");
+  }
+  if (!config.config.gateway.adminEmails.includes(caller)) {
+    throw new Error("createServer: gateway-admin mode needs a configured admin caller");
+  }
+}
+
 export function createServer(deps: ServerDeps): McpServer {
   const access = deps.access ?? LOCAL;
   const gateway = access.mode === "gateway";
   if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
+  if (access.mode === "gateway-admin") assertGatewayAdminDeps(deps, access.caller);
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
-  registerConnectionTool(server, run, { gateway });
+  registerConnectionTool(server, run, { gateway, admin: access.mode === "gateway-admin" });
   registerRecordingListTools(server, run);
   registerRecordingDetailTools(server, run);
-  // The log tools read org-wide data: not available to a single gateway caller.
+  // The log tools read org-wide data: not available to a single gateway caller (admins get them).
   if (!gateway) registerLogTools(server, run);
   registerResources(server, deps);
   registerPrompts(server, { gateway });

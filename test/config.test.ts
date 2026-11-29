@@ -398,3 +398,44 @@ describe("loadConfig mode and gateway settings", () => {
     expect(Object.isFrozen(settings)).toBe(true);
   });
 });
+
+describe("loadConfig MeetingInsights_GATEWAY_ADMIN_EMAILS", () => {
+  const ADMINS = "MeetingInsights_GATEWAY_ADMIN_EMAILS";
+
+  it.each([undefined, "", "  ", " , ,"])("defaults to no admins for %j", (value) => {
+    const settings = gateway({ ...gatewayEnv, [ADMINS]: value });
+    expect(settings.adminEmails).toEqual([]);
+  });
+
+  it("parses a list, trimming, lower-casing, dropping empty entries and duplicates", () => {
+    const settings = gateway({
+      ...gatewayEnv,
+      [ADMINS]: " Admin@Example.com ,, ops.team@sub.example.com,admin@example.com ",
+    });
+    expect(settings.adminEmails).toEqual(["admin@example.com", "ops.team@sub.example.com"]);
+    expect(Object.isFrozen(settings.adminEmails)).toBe(true);
+  });
+
+  it.each([
+    "admin",
+    "@example.com",
+    "admin@",
+    "admin@@example.com",
+    "a@b@example.com",
+    "ad min@example.com",
+    "admin@exa\tmple.com",
+    "admin@example.com;ops@example.com",
+  ])("rejects entry %j naming the variable, never the value", (entry) => {
+    const errs = errors({ ...gatewayEnv, [ADMINS]: `ok@example.com,${entry}` });
+    expect(errs).toEqual([`${ADMINS} must be a comma-separated list of email addresses`]);
+    expect(errs.join("\n")).not.toContain("ok@example.com");
+    expect(errs.join("\n")).not.toContain(entry);
+  });
+
+  it("is ignored in local mode, even when invalid", () => {
+    const result = loadConfig({ ...baseEnv, [ADMINS]: "not-an-email" });
+    expect(result).toMatchObject({ ok: true, mode: "local" });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.config).not.toHaveProperty("gateway");
+  });
+});

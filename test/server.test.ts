@@ -13,6 +13,7 @@ import { createAccessCache } from "../src/gateway/access-cache.js";
 import { createScopedApi } from "../src/gateway/scoped-api.js";
 import {
   connect,
+  GATEWAY_ADMIN,
   GATEWAY_CALLER,
   gatewayConfig,
   gatewayDeps,
@@ -179,6 +180,83 @@ describe("createServer modes", () => {
         access: { mode: "gateway", caller: GATEWAY_CALLER },
       }),
     ).not.toThrow();
+  });
+});
+
+describe("createServer gateway-admin access", () => {
+  const adminConfig = () => gatewayConfig({ MeetingInsights_GATEWAY_ADMIN_EMAILS: GATEWAY_ADMIN });
+  const tokens = {
+    getToken: async () => "token",
+    status: () => ({
+      hasToken: true,
+      expiresAt: "2026-06-15T12:15:00.000Z",
+      expiresInSeconds: 900,
+    }),
+  } as never;
+  const adminDeps = (api: object = {}, caller = GATEWAY_ADMIN): ServerDeps => ({
+    config: adminConfig(),
+    api: api as MeetingInsightsApi,
+    tokens,
+    logger: memoryLogger(),
+    access: { mode: "gateway-admin", caller },
+  });
+
+  it("registers the full local set: 13 tools and 4 prompts, with an unscoped API", async () => {
+    const { client, close } = await connect(adminDeps());
+    const { tools } = await client.listTools();
+    const { prompts } = await client.listPrompts();
+    await close();
+    expect(tools).toHaveLength(13);
+    for (const name of LOG_TOOLS) expect(tools.map((t) => t.name)).toContain(name);
+    expect(prompts.map((p) => p.name).sort()).toEqual(
+      ["action_items", "audit_review", "meetings_digest", "summarize_meeting"].sort(),
+    );
+  });
+
+  it("refuses a caller that is not a configured admin, an invalid config and local config", () => {
+    expect(() => createServer(adminDeps({}, "user.one@example.com"))).toThrow(/admin/i);
+    expect(() => createServer(adminDeps({}, "Admin@Example.com"))).toThrow(/admin/i);
+    expect(() => createServer({ ...adminDeps(), config: gatewayConfig() })).toThrow(/admin/i);
+    expect(() => createServer({ ...adminDeps(), config: loadConfig({}) })).toThrow(/gateway/i);
+    const local = validLocalDeps();
+    expect(() =>
+      createServer({ ...local, access: { mode: "gateway-admin", caller: GATEWAY_ADMIN } }),
+    ).toThrow(/gateway/i);
+  });
+
+  it("plain gateway mode still refuses the unscoped API when admins are configured", () => {
+    expect(() =>
+      createServer({ ...adminDeps(), access: { mode: "gateway", caller: GATEWAY_ADMIN } }),
+    ).toThrow(/scoped/i);
+  });
+
+  it("check_connection reports mode gateway-admin and the caller and probes the audit log", async () => {
+    const getAuditLogs = vi.fn(async () => ({ data: [] }));
+    const api = {
+      listRecordings: async () => ({ recordings: [] }),
+      listRecordingsWithInsights: async () => ({ recordings: [] }),
+      getAuditLogs,
+    };
+    const { client, close } = await connect(adminDeps(api));
+    const { tools } = await client.listTools();
+    const description = tools.find((t) => t.name === "check_connection")!.description!;
+    expect(description).toContain("gateway-admin");
+    expect(description).toContain("GET /auditLogs");
+    const result = await client.callTool({ name: "check_connection", arguments: {} });
+    await close();
+    const report = JSON.parse(resultText(result)) as {
+      mode: string;
+      caller: string;
+      scopes: Record<string, { status: string; probe: string }>;
+    };
+    expect(report.mode).toBe("gateway-admin");
+    expect(report.caller).toBe(GATEWAY_ADMIN);
+    expect(report.scopes["extapi/metadata/r"]).toMatchObject({
+      status: "OK",
+      probe: "GET /recordings?limit=1",
+    });
+    expect(report.scopes["extapi/monitor/r"]!.status).toBe("OK");
+    expect(getAuditLogs).toHaveBeenCalledOnce();
   });
 });
 

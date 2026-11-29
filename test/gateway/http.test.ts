@@ -5,6 +5,7 @@ import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parseErrorResponse } from "../../src/api/errors.js";
 import type { Recording, RecordingsPage } from "../../src/api/types.js";
+import type { ConfigResult } from "../../src/config.js";
 import { createAccessCache } from "../../src/gateway/access-cache.js";
 import { createCallerVerifier } from "../../src/gateway/auth.js";
 import {
@@ -16,17 +17,28 @@ import {
 } from "../../src/gateway/http.js";
 import { isScopedApi } from "../../src/gateway/scoped-api.js";
 import type { MeetingInsightsApi } from "../../src/server.js";
-import { gatewayConfig, memoryLogger } from "../helpers.js";
+import { GATEWAY_ADMIN, gatewayConfig, memoryLogger } from "../helpers.js";
 
 const ISSUER = "https://litellm.example.com";
 const AUDIENCE = "meeting-insights";
 const ALICE = "alice@example.com";
 const BOB = "bob@example.com";
 const ALICE_RECORDING = "rec-alice";
+const BOB_RECORDING = "rec-bob";
 
 const config = gatewayConfig();
 if (!config.ok || config.mode !== "gateway") throw new Error("expected a gateway config");
 const SECRET = config.config.gateway.secret;
+type GatewayConfigResult = Extract<ConfigResult, { ok: true; mode: "gateway" }>;
+/** `config`, narrowed for use inside functions (no admin callers). */
+const plainConfig: GatewayConfigResult = config;
+
+/** The same gateway config with GATEWAY_ADMIN (or `admins`) as admin callers. */
+function adminConfig(admins = GATEWAY_ADMIN): GatewayConfigResult {
+  const result = gatewayConfig({ MeetingInsights_GATEWAY_ADMIN_EMAILS: admins });
+  if (!result.ok || result.mode !== "gateway") throw new Error("expected a gateway config");
+  return result;
+}
 
 function fixture<T>(name: string): T {
   return JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8")) as T;
@@ -78,14 +90,23 @@ function fakeApi(options: { hold?: boolean } = {}) {
   const getRecording = async (id: string) => {
     record("getRecording", id);
     if (id === ALICE_RECORDING) return recording(id, ALICE);
+    if (id === BOB_RECORDING) return recording(id, BOB);
     throw parseErrorResponse(404, JSON.stringify({ error: { code: "RESOURCE_NOT_FOUND" } }));
   };
   const refuse = async () => {
     throw new Error("must not be called");
   };
+  // The org-wide lists answer with a recording of someone else: only an admin may reach them.
+  const orgList = async (method: string, filters: unknown): Promise<RecordingsPage> => {
+    record(method, filters);
+    return {
+      pageRecord: { page: 0, pageSize: 10, pagesCount: 1, totalCount: 1 },
+      recordings: [recording(BOB_RECORDING, BOB)],
+    } as RecordingsPage;
+  };
   const api = {
-    listRecordings: refuse,
-    listRecordingsWithInsights: refuse,
+    listRecordings: (f: unknown) => orgList("listRecordings", f),
+    listRecordingsWithInsights: (f: unknown) => orgList("listRecordingsWithInsights", f),
     listUserRecordings: (upn: string, f: unknown) => list("listUserRecordings", upn, f),
     listUserRecordingsWithInsights: (upn: string, f: unknown) =>
       list("listUserRecordingsWithInsights", upn, f),
@@ -98,7 +119,10 @@ function fakeApi(options: { hold?: boolean } = {}) {
       return TRANSCRIPT;
     },
     probeTranscript: refuse,
-    getAuditLogs: refuse,
+    getAuditLogs: async (params: unknown) => {
+      record("getAuditLogs", params);
+      return { data: [{ activity: "login" }], page: 1, pageSize: 1, totalCount: 1 };
+    },
     getSystemActivityLogs: refuse,
     getApiActivityLogs: refuse,
   } as unknown as MeetingInsightsApi;
@@ -153,16 +177,15 @@ afterEach(async () => {
   }
 });
 
-async function start(fake = fakeApi()) {
+async function start(fake = fakeApi(), gatewayConfigResult: GatewayConfigResult = plainConfig) {
   const logger = memoryLogger();
   const verifier = createCallerVerifier({
     jwksUrl: await startJwks(),
     issuer: ISSUER,
     audience: AUDIENCE,
   });
-  if (!config.ok || config.mode !== "gateway") throw new Error("unreachable");
   gateway = await startGatewayServer({
-    config,
+    config: gatewayConfigResult,
     deps: { api: fake.api, tokens },
     verifier,
     logger,
@@ -226,6 +249,55 @@ describe("buildRequestDeps", () => {
     expect(isScopedApi(deps.api)).toBe(true);
     await deps.api!.listRecordings({});
     expect(fake.calls).toEqual([{ method: "listUserRecordings", args: [ALICE, {}] }]);
+  });
+});
+
+describe("buildRequestDeps admin callers", () => {
+  const build = (caller: string, gatewayConfigResult: GatewayConfigResult) => {
+    const fake = fakeApi();
+    const logger = memoryLogger();
+    const deps = buildRequestDeps({
+      config: gatewayConfigResult,
+      base: { api: fake.api, tokens },
+      caller,
+      cache: createAccessCache({ ttlMs: 60_000, maxEntries: 500 }),
+      logger,
+    });
+    return { deps, fake, logger };
+  };
+
+  it("an exact admin match gets the unscoped API and gateway-admin access", () => {
+    const { deps, fake, logger } = build(GATEWAY_ADMIN, adminConfig());
+    expect(deps.access).toEqual({ mode: "gateway-admin", caller: GATEWAY_ADMIN });
+    expect(deps.api).toBe(fake.api);
+    expect(isScopedApi(deps.api)).toBe(false);
+    const info = logger.lines.filter((l) => l.startsWith("info "));
+    expect(info).toEqual(["info gateway: admin caller"]);
+  });
+
+  it("matches case-insensitively and with surrounding whitespace", () => {
+    const { deps } = build(" Admin@Example.COM ", adminConfig());
+    expect(deps.access).toEqual({ mode: "gateway-admin", caller: GATEWAY_ADMIN });
+  });
+
+  it.each([
+    "admin+x@example.com",
+    "admin@sub.example.com",
+    "admin@example.com.evil.example",
+    "admin@ex\u0430mple.com", // Cyrillic a
+    "\u0430dmin@example.com",
+    "admin@example.co",
+    "xadmin@example.com",
+  ])("a near miss %j is a normal scoped caller", (caller) => {
+    const { deps } = build(caller, adminConfig());
+    expect(deps.access).toEqual({ mode: "gateway", caller });
+    expect(isScopedApi(deps.api)).toBe(true);
+  });
+
+  it("nobody is admin when the admin list is empty", () => {
+    const { deps } = build(GATEWAY_ADMIN, plainConfig);
+    expect(deps.access).toEqual({ mode: "gateway", caller: GATEWAY_ADMIN });
+    expect(isScopedApi(deps.api)).toBe(true);
   });
 });
 
@@ -683,6 +755,113 @@ describe("signed discovery without an email claim", () => {
     await response.body?.cancel();
     const line = logger.lines.find((l) => l.includes("request rejected"));
     expect(line).toContain("no email claim");
+  });
+});
+
+describe("admin callers over HTTP", () => {
+  const toolNames = async (response: Response) =>
+    ((await response.json()) as { result: { tools: Array<{ name: string }> } }).result.tools.map(
+      (t) => t.name,
+    );
+
+  it("an admin sees all 13 tools, org-wide lists, others' recordings and the audit logs", async () => {
+    const { base, fake } = await start(fakeApi(), adminConfig());
+    const token = await sign(GATEWAY_ADMIN);
+
+    const names = await toolNames(await post(base, { token, body: rpc("tools/list") }));
+    expect(names).toHaveLength(13);
+    expect(names).toContain("get_audit_logs");
+    expect(names).toContain("get_system_activity_logs");
+    expect(names).toContain("get_api_activity_logs");
+
+    const list = await toolText(await post(base, { token, body: callTool("list_recordings") }));
+    expect(list).toContain(BOB_RECORDING);
+    expect(fake.calls.map((c) => c.method)).toEqual(["listRecordings"]);
+
+    const other = await toolText(
+      await post(base, { token, body: callTool("get_recording", { id: BOB_RECORDING }) }),
+    );
+    expect(other).toContain(BOB_RECORDING);
+    expect(other).toContain(BOB);
+
+    const logs = await toolText(
+      await post(base, {
+        token,
+        body: callTool("get_audit_logs", { from: "2026-06-01T00:00:00Z" }),
+      }),
+    );
+    expect(logs).toContain("login");
+    expect(fake.calls.map((c) => c.method)).toContain("getAuditLogs");
+
+    const prompts = await post(base, { token, body: rpc("prompts/list") });
+    const promptNames = (
+      (await prompts.json()) as { result: { prompts: Array<{ name: string }> } }
+    ).result.prompts.map((p) => p.name);
+    expect(promptNames).toContain("audit_review");
+  });
+
+  it("check_connection reports gateway-admin and the caller", async () => {
+    const { base } = await start(fakeApi(), adminConfig());
+    const text = await toolText(
+      await post(base, { token: await sign(GATEWAY_ADMIN), body: callTool("check_connection") }),
+    );
+    expect(JSON.parse(text)).toMatchObject({ mode: "gateway-admin", caller: GATEWAY_ADMIN });
+  });
+
+  it("a non-admin caller is unchanged when admins are configured", async () => {
+    const { base, fake } = await start(fakeApi(), adminConfig());
+    const token = await sign(ALICE);
+    const names = await toolNames(await post(base, { token, body: rpc("tools/list") }));
+    expect(names).toHaveLength(10);
+    expect(names).not.toContain("get_audit_logs");
+
+    const list = await toolText(await post(base, { token, body: callTool("list_recordings") }));
+    expect(list).toContain(`rec-of-${ALICE}`);
+    expect(list).not.toContain(BOB_RECORDING);
+    const other = await toolText(
+      await post(base, { token, body: callTool("get_recording", { id: BOB_RECORDING }) }),
+    );
+    expect(other).toMatch(/not found/i);
+    expect(fake.calls.map((c) => c.method)).not.toContain("listRecordings");
+  });
+
+  it("a plus-tag or subdomain variant of the admin email is not admin", async () => {
+    const { base, fake } = await start(fakeApi(), adminConfig());
+    for (const email of ["admin+ops@example.com", "admin@mail.example.com"]) {
+      const token = await sign(email);
+      const names = await toolNames(await post(base, { token, body: rpc("tools/list") }));
+      expect(names).toHaveLength(10);
+      const list = await toolText(await post(base, { token, body: callTool("list_recordings") }));
+      expect(list).not.toContain(BOB_RECORDING);
+    }
+    expect(fake.calls.map((c) => c.method)).not.toContain("listRecordings");
+  });
+
+  it("discovery without a token or without an email is never admin", async () => {
+    const { base, fake } = await start(fakeApi(), adminConfig());
+    for (const token of [undefined, await signWithoutEmail()]) {
+      const names = await toolNames(
+        await post(base, { ...(token ? { token } : {}), body: rpc("tools/list") }),
+      );
+      expect(names).toHaveLength(10);
+      const call = await post(base, {
+        ...(token ? { token } : {}),
+        body: callTool("list_recordings"),
+      });
+      expect(call.status).toBe(401);
+      await call.body?.cancel();
+    }
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("logs the admin caller at info without the email", async () => {
+    const { base, logger } = await start(fakeApi(), adminConfig());
+    await toolText(
+      await post(base, { token: await sign(GATEWAY_ADMIN), body: callTool("list_recordings") }),
+    );
+    const visible = logger.lines.filter((l) => !l.startsWith("debug "));
+    expect(visible.filter((l) => l.includes("admin caller"))).toHaveLength(1);
+    for (const line of visible) expect(line).not.toMatch(/@example\.com/);
   });
 });
 

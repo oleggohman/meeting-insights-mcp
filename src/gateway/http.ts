@@ -30,7 +30,7 @@ export const ACCESS_CACHE_MAX_ENTRIES = 500;
 /**
  * The only JSON-RPC methods a request without `Authorization` may carry. LiteLLM sends its health
  * checks and session handshake unsigned; none of these exposes user data (the gateway tool list
- * is static and the same for every caller).
+ * is static and the same for every non-admin caller).
  */
 export const DISCOVERY_METHODS: ReadonlySet<string> = new Set([
   "initialize",
@@ -74,6 +74,11 @@ export interface GatewayServer {
 /**
  * The per-request server deps. The scoped API and `access` are built from the same `caller`
  * here and only here, so they can never name different callers.
+ *
+ * This is also the only place that decides an admin caller: an exact (trimmed, lower-cased)
+ * match in MeetingInsights_GATEWAY_ADMIN_EMAILS gets the org-wide API and gateway-admin access,
+ * the same data and tools as local mode. It is the only unscoped gateway path; discovery
+ * requests never get here.
  */
 export function buildRequestDeps(options: {
   config: GatewayConfigResult;
@@ -83,6 +88,20 @@ export function buildRequestDeps(options: {
   logger: Logger;
 }): ServerDeps {
   const { config, base, caller, cache, logger } = options;
+  const normalized = caller.trim().toLowerCase();
+  if (normalized && config.config.gateway.adminEmails.includes(normalized)) {
+    // No email above debug.
+    logger.info("gateway: admin caller");
+    logger.debug("gateway: admin caller", { caller: normalized });
+    return {
+      config,
+      api: base.api,
+      tokens: base.tokens,
+      logger,
+      access: { mode: "gateway-admin", caller: normalized },
+      ...(base.now ? { now: base.now } : {}),
+    };
+  }
   return {
     config,
     api: createScopedApi(base.api, caller, { cache, logger }),

@@ -170,7 +170,7 @@ Gateway mode needs version **0.3.0 or later**. It is meant for one server shared
 - The server listens for MCP over Streamable HTTP at `POST /mcp` (stateless: a fresh MCP server per request, bound to that request's caller) and answers `GET /healthz` with `ok`. It does not start stdio.
 - LiteLLM's built-in `mcp_jwt_signer` guardrail signs every MCP call with a short-lived RS256 JWT carrying the LiteLLM user's `email`. The server verifies it against LiteLLM's JWKS (RS256 only; `iss` and `aud` must match exactly; `exp` and `nbf` with 60 s clock skew; a non-empty `email` claim). The caller is that email, lower-cased.
 - Every request must also carry the `X-MeetingInsights-Gateway-Secret` header with the gateway secret. The guardrail signs calls to every HTTP MCP server LiteLLM talks to, so another MCP server could replay a caller's token here; LiteLLM sends the secret only to this server, so a replayed token without it is rejected.
-- LiteLLM signs only calls made for a user. Its periodic health check and its MCP session handshake carry the secret but no token, so a request with the secret and no `Authorization` header is accepted only when every JSON-RPC message in it is `initialize`, `notifications/initialized`, `ping` or `tools/list`. These return no user data: the tool list is the same for every caller. Such a request is served by a server that cannot call the API at all.
+- LiteLLM signs only calls made for a user. Its periodic health check and its MCP session handshake carry the secret but no token, so a request with the secret and no `Authorization` header is accepted only when every JSON-RPC message in it is `initialize`, `notifications/initialized`, `ping` or `tools/list`. These return no user data: the tool list is the same for every non-admin caller. Such a request is served by a server that cannot call the API at all.
 - LiteLLM also signs the tool listing it does for its dashboard, the proxy admin and keys without a user email; that token is valid but has no `email` claim. A token that passes every check except the missing `email` is treated like a request without a token: discovery methods only, served by the same server that cannot call the API.
 - Any other method (tool calls, resources, prompts) needs a signed token with an `email`. A missing or wrong secret, a missing, invalid or expired token, or a token without `email` gets HTTP 401 before any tool runs; a present but invalid token (bad signature, expired, wrong `iss` or `aud`, unknown `kid`, wrong `alg`) is never treated as a tokenless request, not even for discovery. There is no fallback to full access.
 - The server calls the Meeting Insights API with the same organization API keys as in local mode and enforces the per-user rules itself.
@@ -187,21 +187,30 @@ Gateway mode needs version **0.3.0 or later**. It is meant for one server shared
 | Resources `meeting-insights://recordings/{id}...`                                                          | Same rules as the matching tools; listing returns the caller's recent recordings                                                                |
 | Prompts                                                                                                    | `audit_review` is not available; the others are unchanged                                                                                       |
 
+These rules do not apply to [admin callers](#admin-callers).
+
 A recording that exists but is not the caller's gives the same `RESOURCE_NOT_FOUND` error as one that does not exist, so nothing reveals that another user's meeting exists. As a second line of defence, list results are filtered again: any row the caller neither owns nor attends is dropped (the page's `totalCount` may then exceed the rows returned).
 
 ### Gateway settings
 
 Gateway mode reads the six settings from [Configuration](#configuration) (the API keys are required) plus these. A missing or invalid gateway setting stops the server at startup with an error that names the variables (never their values).
 
-| Variable                         | Required | Default   | Notes                                                                                                                |
-| -------------------------------- | -------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
-| `MeetingInsights_MODE`           | no       | `local`   | `local` or `gateway`. Any other value is a configuration error. The Docker image sets `gateway`                      |
-| `MeetingInsights_HTTP_HOST`      | no       | `0.0.0.0` | Address to listen on (every interface by default, for a container)                                                   |
-| `MeetingInsights_HTTP_PORT`      | no       | `8080`    | Port to listen on, 1 to 65535                                                                                        |
-| `MeetingInsights_AUTH_JWKS_URL`  | yes      | –         | LiteLLM's JWKS, an `http://` or `https://` URL without credentials, e.g. `http://litellm:4000/.well-known/jwks.json` |
-| `MeetingInsights_AUTH_ISSUER`    | yes      | –         | Must equal the guardrail's `issuer`                                                                                  |
-| `MeetingInsights_AUTH_AUDIENCE`  | yes      | –         | Must equal the guardrail's `audience`, e.g. `meeting-insights`                                                       |
-| `MeetingInsights_GATEWAY_SECRET` | yes      | –         | At least 32 characters (e.g. `openssl rand -hex 32`); LiteLLM sends the same value in `static_headers`. Never logged |
+| Variable                               | Required | Default   | Notes                                                                                                                                                  |
+| -------------------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `MeetingInsights_MODE`                 | no       | `local`   | `local` or `gateway`. Any other value is a configuration error. The Docker image sets `gateway`                                                        |
+| `MeetingInsights_HTTP_HOST`            | no       | `0.0.0.0` | Address to listen on (every interface by default, for a container)                                                                                     |
+| `MeetingInsights_HTTP_PORT`            | no       | `8080`    | Port to listen on, 1 to 65535                                                                                                                          |
+| `MeetingInsights_AUTH_JWKS_URL`        | yes      | –         | LiteLLM's JWKS, an `http://` or `https://` URL without credentials, e.g. `http://litellm:4000/.well-known/jwks.json`                                   |
+| `MeetingInsights_AUTH_ISSUER`          | yes      | –         | Must equal the guardrail's `issuer`                                                                                                                    |
+| `MeetingInsights_AUTH_AUDIENCE`        | yes      | –         | Must equal the guardrail's `audience`, e.g. `meeting-insights`                                                                                         |
+| `MeetingInsights_GATEWAY_SECRET`       | yes      | –         | At least 32 characters (e.g. `openssl rand -hex 32`); LiteLLM sends the same value in `static_headers`. Never logged                                   |
+| `MeetingInsights_GATEWAY_ADMIN_EMAILS` | no       | empty     | Comma-separated caller emails that see all data, like local mode (see [Admin callers](#admin-callers)). Trimmed and lower-cased; empty means no admins |
+
+### Admin callers
+
+A caller whose signed email is listed in `MeetingInsights_GATEWAY_ADMIN_EMAILS` (for example `admin@example.com`) is served exactly like local mode: all 13 tools including the three log tools, all four prompts including `audit_review`, org-wide lists, every recording and unfiltered resources. `check_connection` reports `mode: "gateway-admin"` and the `caller`. Only an exact, case-insensitive match of the whole email counts: a plus-tag, another subdomain or a look-alike character is a normal caller, and requests without a token or without an `email` claim are never admin. The server logs "admin caller" at info level for each admin request, without the email.
+
+**Security:** anyone whose LiteLLM user email is in the list sees the whole tenant. The email comes from the LiteLLM-signed token, so it is only as trustworthy as LiteLLM's user records: whoever can create or edit LiteLLM users (or their email) can become an admin. Keep the list short and restrict who manages LiteLLM users.
 
 ### Docker
 
@@ -255,7 +264,7 @@ mcp_servers:
 
 - **Email must equal the Meeting Insights UPN.** The LiteLLM user email is compared with the recording's owner and participant emails as is (case-insensitive); there is no alias mapping. A user whose LiteLLM email differs from their Meeting Insights UPN sees empty lists and "not found". `check_connection` shows the `caller` email, so a mismatch is easy to spot.
 - **Shared-only recordings are not visible.** A user sees recordings they own or attended; recordings only shared with them are not returned.
-- **No log tools.** The audit, system activity and API activity log tools and the `audit_review` prompt read org-wide data and are not available in gateway mode.
+- **No log tools.** The audit, system activity and API activity log tools and the `audit_review` prompt read org-wide data and are not available in gateway mode, except to [admin callers](#admin-callers).
 - **`check_connection` shows the configured API and IAM host names** to every caller (never the token or the keys).
 - **TLS is the network's job.** The server speaks plain HTTP. Run it on a private Docker network that only LiteLLM can reach (the Compose example publishes no port), or put a TLS-terminating proxy in front of it.
 

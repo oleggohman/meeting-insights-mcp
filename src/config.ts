@@ -30,6 +30,11 @@ export interface GatewaySettings {
   readonly audience: string;
   /** Non-enumerable, like the client secret. */
   readonly secret: string;
+  /**
+   * Lower-cased caller emails that see all data, like local mode (MeetingInsights_GATEWAY_ADMIN_EMAILS).
+   * Empty by default: nobody is admin.
+   */
+  readonly adminEmails: readonly string[];
 }
 
 export type GatewayConfig = Config & { readonly gateway: GatewaySettings };
@@ -76,6 +81,24 @@ export function normalizeHost(raw: string): string | undefined {
   if (host.startsWith("https://")) host = host.slice("https://".length);
   if (host.endsWith("/")) host = host.slice(0, -1);
   return FQDN_RE.test(host) ? host : undefined;
+}
+
+// Exactly one "@" with a non-empty local part and domain, no whitespace.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+
+/**
+ * Parses a comma-separated email list: trimmed, lower-cased, empty entries and duplicates
+ * dropped. Undefined when an entry does not look like an email.
+ */
+function parseEmailList(raw: string | undefined): string[] | undefined {
+  const emails: string[] = [];
+  for (const part of (raw ?? "").split(",")) {
+    const email = part.trim().toLowerCase();
+    if (!email) continue;
+    if (!EMAIL_RE.test(email)) return undefined;
+    if (!emails.includes(email)) emails.push(email);
+  }
+  return emails;
 }
 
 // Error messages never echo the raw value, so a secret pasted into the wrong var cannot leak.
@@ -137,8 +160,24 @@ function loadGatewaySettings(
     );
   }
 
-  if (errors.length > 0 || !jwksUrl || !issuer || !audience || !secret) return undefined;
-  const settings = { httpHost, httpPort, jwksUrl, issuer, audience } as GatewaySettings;
+  const adminEmails = parseEmailList(read(env, "MeetingInsights_GATEWAY_ADMIN_EMAILS"));
+  if (!adminEmails) {
+    errors.push(
+      "MeetingInsights_GATEWAY_ADMIN_EMAILS must be a comma-separated list of email addresses",
+    );
+  }
+
+  if (errors.length > 0 || !jwksUrl || !issuer || !audience || !secret || !adminEmails) {
+    return undefined;
+  }
+  const settings = {
+    httpHost,
+    httpPort,
+    jwksUrl,
+    issuer,
+    audience,
+    adminEmails: Object.freeze(adminEmails),
+  } as GatewaySettings;
   hide(settings, "secret", secret);
   return Object.freeze(settings);
 }

@@ -42,8 +42,11 @@ export function resultText(result: object): string {
 /** Placeholder caller of the gateway tests (the owner of the recording fixtures). */
 export const GATEWAY_CALLER = "user.one@example.com";
 
-/** A valid gateway-mode config (placeholder hosts and a 32+ character secret). */
-export function gatewayConfig(): ConfigResult {
+/** Placeholder admin caller (MeetingInsights_GATEWAY_ADMIN_EMAILS) of the gateway tests. */
+export const GATEWAY_ADMIN = "admin@example.com";
+
+/** A valid gateway-mode config (placeholder hosts and a 32+ character secret); `extra` adds vars. */
+export function gatewayConfig(extra: Record<string, string> = {}): ConfigResult {
   const result = loadConfig({
     MeetingInsights_MODE: "gateway",
     MeetingInsights_CLIENT_ID: "client-id",
@@ -54,6 +57,7 @@ export function gatewayConfig(): ConfigResult {
     MeetingInsights_AUTH_ISSUER: "litellm",
     MeetingInsights_AUTH_AUDIENCE: "meeting-insights",
     MeetingInsights_GATEWAY_SECRET: "gateway-secret-value-0123456789abcdef",
+    ...extra,
   });
   if (!result.ok || result.mode !== "gateway") throw new Error("expected a gateway config");
   return result;

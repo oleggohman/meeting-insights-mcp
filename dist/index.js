@@ -29170,6 +29170,17 @@ function normalizeHost(raw) {
   if (host.endsWith("/")) host = host.slice(0, -1);
   return FQDN_RE.test(host) ? host : void 0;
 }
+var EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+function parseEmailList(raw) {
+  const emails = [];
+  for (const part of (raw ?? "").split(",")) {
+    const email3 = part.trim().toLowerCase();
+    if (!email3) continue;
+    if (!EMAIL_RE.test(email3)) return void 0;
+    if (!emails.includes(email3)) emails.push(email3);
+  }
+  return emails;
+}
 function hostError(name) {
   return `${name} must be a hostname (FQDN) or https://FQDN, without port, path, query or credentials`;
 }
@@ -29214,8 +29225,23 @@ function loadGatewaySettings(env, errors) {
       `MeetingInsights_GATEWAY_SECRET must be at least ${MIN_GATEWAY_SECRET_LENGTH} characters`
     );
   }
-  if (errors.length > 0 || !jwksUrl || !issuer || !audience || !secret) return void 0;
-  const settings = { httpHost, httpPort, jwksUrl, issuer, audience };
+  const adminEmails = parseEmailList(read(env, "MeetingInsights_GATEWAY_ADMIN_EMAILS"));
+  if (!adminEmails) {
+    errors.push(
+      "MeetingInsights_GATEWAY_ADMIN_EMAILS must be a comma-separated list of email addresses"
+    );
+  }
+  if (errors.length > 0 || !jwksUrl || !issuer || !audience || !secret || !adminEmails) {
+    return void 0;
+  }
+  const settings = {
+    httpHost,
+    httpPort,
+    jwksUrl,
+    issuer,
+    audience,
+    adminEmails: Object.freeze(adminEmails)
+  };
   hide2(settings, "secret", secret);
   return Object.freeze(settings);
 }
@@ -40811,7 +40837,7 @@ async function probeVtt(ctx) {
 }
 async function checkConnection(ctx) {
   const gateway = ctx.access.mode === "gateway";
-  const identity = ctx.access.mode === "gateway" ? { mode: "gateway", caller: ctx.access.caller } : {};
+  const identity = ctx.access.mode === "local" ? {} : { mode: ctx.access.mode, caller: ctx.access.caller };
   const labels = probesFor(ctx);
   const hosts = { api: ctx.config.host, iam: ctx.config.iamHost };
   try {
@@ -40852,12 +40878,14 @@ async function checkConnection(ctx) {
 }
 var LOCAL_DESCRIPTION = "Checks the Meeting Insights API connection: configured hosts, bearer token expiry (never the token itself) and one probe per scope, each reported as OK, FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings), extapi/insights/r (GET /recordings/insights, also needs metadata), extapi/monitor/r (GET /auditLogs, last hour) and extapi/vtt/r (transcript status of the first recording with a Ready transcript; untested if there is none). Returns no meeting content.";
 var GATEWAY_DESCRIPTION = "Checks the Meeting Insights API connection in gateway mode: the mode, the caller email the server answers for, configured hosts, bearer token expiry (never the token itself) and one probe per scope, each reported as OK, FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings/user/{caller}), extapi/insights/r (GET /recordings/insights/user/{caller}, also needs metadata) and extapi/vtt/r (transcript status of the caller's first recording with a Ready transcript; untested if there is none); extapi/monitor/r is always UNTESTED, the log tools are not available in gateway mode. Returns no meeting content.";
+var ADMIN_DESCRIPTION = "Checks the Meeting Insights API connection in gateway mode for an admin caller: the mode (gateway-admin, all data, like local mode), the caller email, configured hosts, bearer token expiry (never the token itself) and one probe per scope, each reported as OK, FORBIDDEN (HTTP 403), ERROR <code> or UNTESTED. Probes: extapi/metadata/r (GET /recordings), extapi/insights/r (GET /recordings/insights, also needs metadata), extapi/monitor/r (GET /auditLogs, last hour) and extapi/vtt/r (transcript status of the first recording with a Ready transcript; untested if there is none). Returns no meeting content.";
 function registerConnectionTool(server, run, options = {}) {
+  const description2 = options.gateway ? GATEWAY_DESCRIPTION : options.admin ? ADMIN_DESCRIPTION : LOCAL_DESCRIPTION;
   server.registerTool(
     "check_connection",
     {
       title: "Check Meeting Insights connection",
-      description: options.gateway ? GATEWAY_DESCRIPTION : LOCAL_DESCRIPTION,
+      description: description2,
       // No arguments, but still strict: an unknown one is a validation error like on every tool.
       inputSchema: strictInput({}),
       annotations: READ_ONLY_ANNOTATIONS
@@ -41702,13 +41730,23 @@ function assertGatewayDeps(deps, caller) {
   if (!caller.trim()) throw new Error("createServer: gateway mode needs a caller");
   if (!isScopedApi(deps.api)) throw new Error("createServer: gateway mode needs a scoped API");
 }
+function assertGatewayAdminDeps(deps, caller) {
+  const { config: config4 } = deps;
+  if (!config4.ok || config4.mode !== "gateway") {
+    throw new Error("createServer: gateway-admin mode needs a valid gateway config");
+  }
+  if (!config4.config.gateway.adminEmails.includes(caller)) {
+    throw new Error("createServer: gateway-admin mode needs a configured admin caller");
+  }
+}
 function createServer2(deps) {
   const access = deps.access ?? LOCAL;
   const gateway = access.mode === "gateway";
   if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
+  if (access.mode === "gateway-admin") assertGatewayAdminDeps(deps, access.caller);
   const run = createRunner(deps);
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
-  registerConnectionTool(server, run, { gateway });
+  registerConnectionTool(server, run, { gateway, admin: access.mode === "gateway-admin" });
   registerRecordingListTools(server, run);
   registerRecordingDetailTools(server, run);
   if (!gateway) registerLogTools(server, run);
@@ -41763,6 +41801,19 @@ var DISCOVERY_METHODS = /* @__PURE__ */ new Set([
 var DISCOVERY_CALLER = "anonymous-discovery";
 function buildRequestDeps(options) {
   const { config: config4, base, caller, cache: cache2, logger } = options;
+  const normalized = caller.trim().toLowerCase();
+  if (normalized && config4.config.gateway.adminEmails.includes(normalized)) {
+    logger.info("gateway: admin caller");
+    logger.debug("gateway: admin caller", { caller: normalized });
+    return {
+      config: config4,
+      api: base.api,
+      tokens: base.tokens,
+      logger,
+      access: { mode: "gateway-admin", caller: normalized },
+      ...base.now ? { now: base.now } : {}
+    };
+  }
   return {
     config: config4,
     api: createScopedApi(base.api, caller, { cache: cache2, logger }),

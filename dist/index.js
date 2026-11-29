@@ -40733,7 +40733,7 @@ function createScopedApi(api, callerEmail, options) {
       cache2.set(caller, id, { allowed: false });
       throw NOT_FOUND;
     }
-    const entry = { ...cache2.get(caller, id), allowed: true };
+    const entry = { allowed: true };
     cache2.set(caller, id, entry);
     return { recording, entry };
   };

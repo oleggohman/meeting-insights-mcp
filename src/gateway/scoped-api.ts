@@ -150,8 +150,8 @@ export function createScopedApi(
       cache.set(caller, id, { allowed: false });
       throw NOT_FOUND;
     }
-    // Keep id sets already known for this recording.
-    const entry: AccessEntry = { ...cache.get(caller, id), allowed: true };
+    // A renewed decision starts without id sets, so they are read again and never go stale.
+    const entry: AccessEntry = { allowed: true };
     cache.set(caller, id, entry);
     return { recording, entry };
   };

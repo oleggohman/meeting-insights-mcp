@@ -640,6 +640,31 @@ describe("insight and template binding", () => {
     expect(methods()).toEqual(["getRecording", "getRecordingWithInsights", "getInsightContent"]);
   });
 
+  it("a renewed decision does not carry the old id sets: a new insight id is served", async () => {
+    const { scoped, api } = setup();
+    await scoped.getInsightContent("rec-owned", "sum_rec-owned");
+    // The recording gains an insight and a template after the id sets were cached.
+    api.getRecordingWithInsights = async (id) => {
+      const rec = withInsights(recording(id, CALLER));
+      return {
+        ...rec,
+        systemSummaries: [...(rec.systemSummaries as object[]), { id: "sum_new" }],
+        systemTemplates: [...(rec.systemTemplates as object[]), { id: "tpl_new" }],
+      } as Recording;
+    };
+    // Still inside the TTL: the stale sets refuse the new ids.
+    expect(await rejection(scoped.getInsightContent("rec-owned", "sum_new"))).toBe(NOT_FOUND);
+
+    // get_recording renews the decision; the id sets are fetched again on the next content call.
+    await scoped.getRecording("rec-owned");
+    await expect(scoped.getInsightContent("rec-owned", "sum_new")).resolves.toMatchObject({
+      content: "insight sum_new",
+    });
+    await expect(scoped.getTemplateContent("rec-owned", "tpl_new")).resolves.toMatchObject({
+      content: "template tpl_new",
+    });
+  });
+
   describe("revocation: the allow decision is never re-armed without an ownership lookup", () => {
     /** A scoped API over one attended recording, with a controllable clock and store. */
     function revocable() {

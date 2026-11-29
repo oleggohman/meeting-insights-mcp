@@ -328,10 +328,35 @@ describe("lists", () => {
     expect(logger.lines).toEqual([]);
   });
 
-  it("tolerates a page without recordings", async () => {
+  // The second-line filter fails closed: rows it cannot find are never passed through.
+  it.each([
+    ["no recordings field", { pageRecord: { page: 0, totalCount: 1 } }],
+    ["recordings that is not an array", { pageRecord: { page: 0, totalCount: 1 }, recordings: {} }],
+    ["rows under another key", { pageRecord: { page: 0, totalCount: 1 }, data: [FOREIGN] }],
+  ])("a list body with %s keeps pageRecord and has no rows", async (_label, body) => {
     const { scoped, api } = setup();
-    api.listUserRecordings = async () => ({ pageRecord: undefined });
-    await expect(scoped.listRecordings()).resolves.toEqual({ pageRecord: undefined });
+    api.listUserRecordings = async () => body as never;
+    const result = await scoped.listRecordings();
+    expect(result).toEqual({ pageRecord: { page: 0, totalCount: 1 }, recordings: [] });
+    expect(JSON.stringify(result)).not.toContain(FOREIGN.id);
+  });
+
+  it("a bare array body is an empty page, never the unfiltered rows", async () => {
+    const { scoped, api } = setup();
+    api.listUserRecordings = async () => [FOREIGN, OWNED] as never;
+    const result = await scoped.listRecordings();
+    expect(result.recordings).toEqual([]);
+    expect(Array.isArray(result)).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(FOREIGN.id);
+  });
+
+  it("drops rows that are not objects instead of throwing", async () => {
+    const { scoped, api, logger } = setup();
+    api.listUserRecordings = async () =>
+      ({ recordings: [null, OWNED, "text", 42, undefined, [OWNED]] }) as never;
+    const result = await scoped.listRecordings();
+    expect(result.recordings).toEqual([OWNED]);
+    expect(logger.lines.some((l) => l.startsWith("warn ") && l.includes('"dropped":5'))).toBe(true);
   });
 
   // A 2xx with an empty or `null` body reaches the scoped API as undefined/null.

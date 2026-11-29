@@ -40670,6 +40670,7 @@ function emailOf(value) {
   return typeof email3 === "string" ? canonicalEmail(email3) : void 0;
 }
 function isVisibleTo(recording, caller) {
+  if (typeof recording !== "object" || recording === null) return false;
   if (emailOf(recording.meetingOwner) === caller) return true;
   const participants = recording.participants;
   return Array.isArray(participants) && participants.some((p) => emailOf(p) === caller);
@@ -40722,7 +40723,7 @@ function createScopedApi(api, callerEmail, options) {
   };
   const filterPage = (page) => {
     if (typeof page !== "object" || page === null) return { recordings: [] };
-    if (!Array.isArray(page.recordings)) return page;
+    if (!Array.isArray(page.recordings)) return { pageRecord: page.pageRecord, recordings: [] };
     const visible = page.recordings.filter((r) => isVisibleTo(r, caller));
     const dropped = page.recordings.length - visible.length;
     const filtered = { ...page, recordings: visible };

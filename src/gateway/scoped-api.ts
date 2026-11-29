@@ -50,8 +50,12 @@ function emailOf(value: unknown): string | undefined {
   return typeof email === "string" ? canonicalEmail(email) : undefined;
 }
 
-/** Owner or participant, by canonical email. A recording with neither field is not visible. */
+/**
+ * Owner or participant, by canonical email. A recording with neither field, or a row that is
+ * not an object, is not visible.
+ */
 function isVisibleTo(recording: Recording, caller: string): boolean {
+  if (typeof recording !== "object" || recording === null) return false;
   if (emailOf(recording.meetingOwner) === caller) return true;
   const participants = recording.participants;
   return Array.isArray(participants) && participants.some((p) => emailOf(p) === caller);
@@ -133,7 +137,9 @@ export function createScopedApi(
   const filterPage = (page: RecordingsPage): RecordingsPage => {
     // An empty, `null` or non-object body carries no rows: an empty page.
     if (typeof page !== "object" || page === null) return { recordings: [] };
-    if (!Array.isArray(page.recordings)) return page;
+    // Fail closed: without a `recordings` array nothing can be filtered, so no other key (a bare
+    // array, `data`) is passed through.
+    if (!Array.isArray(page.recordings)) return { pageRecord: page.pageRecord, recordings: [] };
     const visible = page.recordings.filter((r) => isVisibleTo(r, caller));
     const dropped = page.recordings.length - visible.length;
     const filtered: RecordingsPage = { ...page, recordings: visible };

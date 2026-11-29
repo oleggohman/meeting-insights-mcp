@@ -109,6 +109,21 @@ mcp_servers:
       MeetingInsights_CLIENT_SECRET: "os.environ/MeetingInsights_CLIENT_SECRET"
 ```
 
+Then point the MCP client at the proxy's MCP endpoint with a LiteLLM API key, for example in a client's `mcpServers` config:
+
+```json
+{
+  "mcpServers": {
+    "LiteLLM": {
+      "url": "http://localhost:4000/mcp",
+      "headers": {
+        "x-litellm-api-key": "Bearer sk-<your-litellm-api-key>"
+      }
+    }
+  }
+}
+```
+
 Anyone who can call the tools through such a shared gateway reads the whole tenant with the organization's API key. To give each LiteLLM user only their own meetings, run the server in [gateway mode](#gateway-mode-litellm) instead (the stdio entry above is local mode).
 
 **From a clone:** clone the repository. The bundle `dist/index.js` is committed, so no build is needed to run it:

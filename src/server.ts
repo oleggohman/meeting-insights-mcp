@@ -122,6 +122,10 @@ function assertGatewayAdminDeps(deps: ServerDeps, caller: string): void {
 export function createServer(deps: ServerDeps): McpServer {
   const access = deps.access ?? LOCAL;
   const gateway = access.mode === "gateway";
+  // The access mode alone is not trusted: a gateway config never builds the unscoped local server.
+  if (deps.config.ok && deps.config.mode === "gateway" && access.mode === "local") {
+    throw new Error("createServer: a gateway config needs gateway or gateway-admin access");
+  }
   if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
   if (access.mode === "gateway-admin") assertGatewayAdminDeps(deps, access.caller);
   const run = createRunner(deps);

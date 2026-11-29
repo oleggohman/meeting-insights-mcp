@@ -168,6 +168,16 @@ describe("createServer modes", () => {
     );
   });
 
+  it("a gateway config never builds the local server, with access omitted or local", () => {
+    const withoutAccess = gatewayDeps({});
+    delete withoutAccess.access;
+    const full = { ...withoutAccess, api: {} as MeetingInsightsApi };
+    expect(() => createServer(full)).toThrow(/gateway config/i);
+    expect(() => createServer({ ...full, access: { mode: "local" } })).toThrow(/gateway config/i);
+    // Even with a scoped API: the local tool set (log tools) must not come up.
+    expect(() => createServer(withoutAccess)).toThrow(/gateway config/i);
+  });
+
   it("gateway mode accepts a scoped API built for the caller", () => {
     const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 500 });
     const api = createScopedApi({} as MeetingInsightsApi, GATEWAY_CALLER, { cache });

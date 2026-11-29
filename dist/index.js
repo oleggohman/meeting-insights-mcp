@@ -41760,6 +41760,9 @@ function assertGatewayAdminDeps(deps, caller) {
 function createServer2(deps) {
   const access = deps.access ?? LOCAL;
   const gateway = access.mode === "gateway";
+  if (deps.config.ok && deps.config.mode === "gateway" && access.mode === "local") {
+    throw new Error("createServer: a gateway config needs gateway or gateway-admin access");
+  }
   if (access.mode === "gateway") assertGatewayDeps(deps, access.caller);
   if (access.mode === "gateway-admin") assertGatewayAdminDeps(deps, access.caller);
   const run = createRunner(deps);

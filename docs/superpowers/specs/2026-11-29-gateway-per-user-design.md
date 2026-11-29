@@ -1,6 +1,6 @@
 # Gateway mode: per-user access behind LiteLLM — design
 
-Status: draft for approval · 2026-11-29
+Status: approved · 2026-11-29
 
 ## Intent and why
 
@@ -117,7 +117,7 @@ The MCP container runs on the LiteLLM network with the API keys and the three `M
 
 - Public repo: no secrets, tenant data or real emails in tests/fixtures.
 - TDD; tests one run at a time; JWT tests use locally generated RSA keys served from a local JWKS.
-- Docker testing on labdock (`docker context labdock`), stopping what was started.
+- End-to-end tests against the user's local LiteLLM (Docker Compose in litellm_proxy) with a test user; LiteLLM config is changed only together with the user.
 
 ## Verified facts (live, read-only, 2026-11-29)
 
@@ -130,7 +130,7 @@ The MCP container runs on the LiteLLM network with the API keys and the three `M
 - **Lists vs single recordings:** both use "owner or participant", consistent with the verified per-user endpoint. Recordings only *shared* with a user (neither owner nor participant) are not visible in gateway mode — documented.
 - **Email = UPN:** no alias mapping (the rule is "LiteLLM email only"). A user whose LiteLLM/Okta email differs from their Meeting Insights UPN sees empty lists and "not found" — documented as a limitation; `check_connection` shows the caller email so it is easy to spot.
 - **Replay protection:** gateway secret header in addition to the token (see Identity).
-- **Missing `email` claim:** the first implementation step is an end-to-end check with a real LiteLLM (labdock) and the `mcp_jwt_signer` guardrail. If the signed token carries no `email` for a normal virtual-key or SSO user, the work stops and is reported; no fallback to `sub` or other claims.
+- **Missing `email` claim:** the end-to-end check runs against the user's local LiteLLM (test user created there, `mcp_jwt_signer` guardrail enabled together with the user once the code is ready). If the signed token carries no `email` for a normal virtual-key or SSO user, the work stops and is reported; no fallback to `sub` or other claims.
 
 ## Open for the builder
 - Exact `jose` API usage, JWKS cache sizing, and HTTP server wiring are the builder's call.

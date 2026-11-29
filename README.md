@@ -266,6 +266,7 @@ mcp_servers:
 - **Shared-only recordings are not visible.** A user sees recordings they own or attended; recordings only shared with them are not returned.
 - **No log tools.** The audit, system activity and API activity log tools and the `audit_review` prompt read org-wide data and are not available in gateway mode, except to [admin callers](#admin-callers).
 - **`check_connection` shows the configured API and IAM host names** to every caller (never the token or the keys).
+- **Requests are limited to 1 MiB.** A `POST /mcp` body larger than 1 MiB (1,048,576 bytes) is refused with HTTP 413 and the connection is closed. MCP tool calls are far smaller.
 - **TLS is the network's job.** The server speaks plain HTTP. Run it on a private Docker network that only LiteLLM can reach (the Compose example publishes no port), or put a TLS-terminating proxy in front of it.
 
 ## Tools

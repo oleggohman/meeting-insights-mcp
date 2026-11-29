@@ -287,7 +287,8 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
         signedWithoutEmail
           ? "gateway: signed discovery request without email"
           : "gateway: anonymous discovery request",
-        { methods },
+        // A batch may repeat one method up to the body limit: log each name once.
+        { methods: [...new Set(methods)] },
       );
       requestDeps = buildDiscoveryDeps({ config, logger });
     } else {

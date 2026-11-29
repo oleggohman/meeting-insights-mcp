@@ -728,6 +728,18 @@ describe("anonymous discovery (secret, no Authorization)", () => {
     expect(line).toContain("tools/list");
     for (const l of logger.lines) expect(l).not.toContain(SECRET);
   });
+
+  it("logs each method of a batch once", async () => {
+    const { base, logger } = await startUntouchable();
+    const batch = `[${Array.from({ length: 5 }, () => rpc("ping")).join(",")},${rpc("tools/list")}]`;
+    const response = await post(base, { body: batch });
+    expect(response.status).toBe(200);
+    await response.body?.cancel();
+    const line = logger.lines.find((l) => l.includes("anonymous discovery request"));
+    expect(line).toBe(
+      'debug gateway: anonymous discovery request {"methods":["ping","tools/list"]}',
+    );
+  });
 });
 
 /** A LiteLLM token without an `email` claim (dashboard user, proxy admin, key with no user). */

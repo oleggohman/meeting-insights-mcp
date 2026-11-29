@@ -42006,7 +42006,8 @@ async function startGatewayServer(options) {
       }
       logger.debug(
         signedWithoutEmail ? "gateway: signed discovery request without email" : "gateway: anonymous discovery request",
-        { methods }
+        // A batch may repeat one method up to the body limit: log each name once.
+        { methods: [...new Set(methods)] }
       );
       requestDeps = buildDiscoveryDeps({ config: config4, logger });
     } else {

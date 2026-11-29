@@ -135,7 +135,7 @@
 - Create: `src/gateway/http.ts`
 - Create: `test/gateway/http.test.ts`
 
-- [ ] write tests first (in-process server on an ephemeral 127.0.0.1 port, real `fetch`, local JWKS from Task 2, fake underlying API):
+- [x] write tests first (in-process server on an ephemeral 127.0.0.1 port, real `fetch`, local JWKS from Task 2, fake underlying API):
   - `GET /healthz` → 200 `ok` without auth; `GET`/`DELETE /mcp` → 405; unknown path → 404
   - `POST /mcp` without/with wrong/duplicated secret, without token, with invalid token → 401 + `WWW-Authenticate: Bearer`, and no tool executed
   - valid secret + token: `initialize`, `tools/list`; `tools/call` in a fresh request **without** `initialize` succeeds
@@ -144,8 +144,8 @@
   - cache shared across requests: two POSTs by the same caller for the same id → one access lookup; a different caller does not reuse it
   - body over 1 MB → 413; invalid JSON → 400 / -32700
   - no token, secret or email in info-level logs
-- [ ] implement `startGatewayServer({config, deps, verifier, logger})` per Technical Details (shared access cache, per-request scoped API + server + transport, `handleRequest(req, res, parsedBody)`, close on `res` close)
-- [ ] run tests — must pass before task 6
+- [x] implement `startGatewayServer({config, deps, verifier, logger})` per Technical Details (shared access cache, per-request scoped API + server + transport, `handleRequest(req, res, parsedBody)`, close on `res` close)
+- [x] run tests — must pass before task 6
 
 ### Task 6: Entry point mode switch
 

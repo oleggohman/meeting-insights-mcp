@@ -1,0 +1,426 @@
+import { readFileSync } from "node:fs";
+import { createServer as createHttpServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { parseErrorResponse } from "../../src/api/errors.js";
+import type { Recording, RecordingsPage } from "../../src/api/types.js";
+import { createAccessCache } from "../../src/gateway/access-cache.js";
+import { createCallerVerifier } from "../../src/gateway/auth.js";
+import {
+  buildRequestDeps,
+  GATEWAY_SECRET_HEADER,
+  MAX_BODY_BYTES,
+  startGatewayServer,
+  type GatewayServer,
+} from "../../src/gateway/http.js";
+import { isScopedApi } from "../../src/gateway/scoped-api.js";
+import type { MeetingInsightsApi } from "../../src/server.js";
+import { gatewayConfig, memoryLogger } from "../helpers.js";
+
+const ISSUER = "https://litellm.example.com";
+const AUDIENCE = "meeting-insights";
+const ALICE = "alice@example.com";
+const BOB = "bob@example.com";
+const ALICE_RECORDING = "rec-alice";
+
+const config = gatewayConfig();
+if (!config.ok || config.mode !== "gateway") throw new Error("expected a gateway config");
+const SECRET = config.config.gateway.secret;
+
+function fixture<T>(name: string): T {
+  return JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8")) as T;
+}
+const BASE_RECORDING = fixture<Recording>("recording.json");
+const TRANSCRIPT = readFileSync(new URL("../fixtures/transcript.vtt", import.meta.url), "utf8");
+
+function recording(id: string, owner: string): Recording {
+  return {
+    ...BASE_RECORDING,
+    id,
+    meetingOwner: {
+      userId: "00000000-0000-0000-0000-000000000000",
+      displayName: "X",
+      email: owner,
+    },
+    participants: [],
+  };
+}
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
+
+interface Deferred {
+  upn: string;
+  release: () => void;
+}
+
+/**
+ * Fake underlying API. Lists return one recording owned by the requested upn; with `hold`
+ * set, list responses wait until the test releases them.
+ */
+function fakeApi(options: { hold?: boolean } = {}) {
+  const calls: Call[] = [];
+  const pending: Deferred[] = [];
+  const record = (method: string, ...args: unknown[]) => void calls.push({ method, args });
+  const list = async (method: string, upn: string, filters: unknown): Promise<RecordingsPage> => {
+    record(method, upn, filters);
+    if (options.hold) {
+      await new Promise<void>((resolve) => pending.push({ upn, release: resolve }));
+    }
+    return {
+      pageRecord: { page: 0, pageSize: 10, pagesCount: 1, totalCount: 1 },
+      recordings: [recording(`rec-of-${upn}`, upn)],
+    } as RecordingsPage;
+  };
+  const getRecording = async (id: string) => {
+    record("getRecording", id);
+    if (id === ALICE_RECORDING) return recording(id, ALICE);
+    throw parseErrorResponse(404, JSON.stringify({ error: { code: "RESOURCE_NOT_FOUND" } }));
+  };
+  const refuse = async () => {
+    throw new Error("must not be called");
+  };
+  const api = {
+    listRecordings: refuse,
+    listRecordingsWithInsights: refuse,
+    listUserRecordings: (upn: string, f: unknown) => list("listUserRecordings", upn, f),
+    listUserRecordingsWithInsights: (upn: string, f: unknown) =>
+      list("listUserRecordingsWithInsights", upn, f),
+    getRecording,
+    getRecordingWithInsights: refuse,
+    getInsightContent: refuse,
+    getTemplateContent: refuse,
+    getTranscript: async (id: string) => {
+      record("getTranscript", id);
+      return TRANSCRIPT;
+    },
+    probeTranscript: refuse,
+    getAuditLogs: refuse,
+    getSystemActivityLogs: refuse,
+    getApiActivityLogs: refuse,
+  } as unknown as MeetingInsightsApi;
+  return { api, calls, pending };
+}
+
+const tokens = {
+  getToken: async () => "api-token",
+  status: () => ({ hasToken: true, expiresAt: "2026-06-15T12:15:00.000Z", expiresInSeconds: 900 }),
+};
+
+let privateKey: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
+let publicJwk: JWK;
+
+beforeAll(async () => {
+  const pair = await generateKeyPair("RS256", { extractable: true });
+  privateKey = pair.privateKey;
+  publicJwk = { ...(await exportJWK(pair.publicKey)), kid: "kid-1", alg: "RS256", use: "sig" };
+});
+
+async function sign(email: string, exp = Math.floor(Date.now() / 1000) + 300): Promise<string> {
+  return new SignJWT({ email, scope: "mcp" })
+    .setProtectedHeader({ alg: "RS256", kid: "kid-1" })
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setSubject("user")
+    .setIssuedAt()
+    .setExpirationTime(exp)
+    .sign(privateKey);
+}
+
+// Everything the tests start, closed in afterEach.
+const servers: Server[] = [];
+let gateway: GatewayServer | undefined;
+
+async function startJwks(): Promise<string> {
+  const server = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ keys: [publicJwk] }));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/jwks.json`;
+}
+
+afterEach(async () => {
+  await gateway?.close();
+  gateway = undefined;
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+async function start(fake = fakeApi()) {
+  const logger = memoryLogger();
+  const verifier = createCallerVerifier({
+    jwksUrl: await startJwks(),
+    issuer: ISSUER,
+    audience: AUDIENCE,
+  });
+  if (!config.ok || config.mode !== "gateway") throw new Error("unreachable");
+  gateway = await startGatewayServer({
+    config,
+    deps: { api: fake.api, tokens },
+    verifier,
+    logger,
+    host: "127.0.0.1",
+    port: 0,
+  });
+  return { base: `http://127.0.0.1:${gateway.port}`, logger, fake };
+}
+
+interface PostOptions {
+  token?: string;
+  secret?: string | string[] | null;
+  body?: string;
+}
+
+let nextId = 1;
+const rpc = (method: string, params: object = {}) =>
+  JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params });
+
+const INITIALIZE = () =>
+  rpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "0.0.0" },
+  });
+
+const callTool = (name: string, args: object = {}) => rpc("tools/call", { name, arguments: args });
+
+async function post(base: string, options: PostOptions = {}) {
+  const headers = new Headers({
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+  });
+  const secret = options.secret === undefined ? SECRET : options.secret;
+  if (Array.isArray(secret)) for (const s of secret) headers.append(GATEWAY_SECRET_HEADER, s);
+  else if (secret !== null) headers.set(GATEWAY_SECRET_HEADER, secret);
+  if (options.token) headers.set("authorization", `Bearer ${options.token}`);
+  return fetch(`${base}/mcp`, { method: "POST", headers, body: options.body ?? INITIALIZE() });
+}
+
+async function toolText(response: Response): Promise<string> {
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
+    result: { content: Array<{ text: string }>; isError?: boolean };
+  };
+  return body.result.content[0]!.text;
+}
+
+describe("buildRequestDeps", () => {
+  it("binds the scoped API and the access to the same caller", async () => {
+    const fake = fakeApi();
+    const cache = createAccessCache({ ttlMs: 60_000, maxEntries: 500 });
+    const deps = buildRequestDeps({
+      config,
+      base: { api: fake.api, tokens },
+      caller: ALICE,
+      cache,
+      logger: memoryLogger(),
+    });
+    expect(deps.access).toEqual({ mode: "gateway", caller: ALICE });
+    expect(isScopedApi(deps.api)).toBe(true);
+    await deps.api!.listRecordings({});
+    expect(fake.calls).toEqual([{ method: "listUserRecordings", args: [ALICE, {}] }]);
+  });
+});
+
+describe("routing", () => {
+  it("GET /healthz answers ok without auth", async () => {
+    const { base } = await start();
+    const response = await fetch(`${base}/healthz`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+  });
+
+  it("GET and DELETE /mcp → 405; unknown path → 404", async () => {
+    const { base } = await start();
+    for (const method of ["GET", "DELETE"]) {
+      const response = await fetch(`${base}/mcp`, { method });
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("POST");
+      await response.body?.cancel();
+    }
+    const missing = await fetch(`${base}/other`);
+    expect(missing.status).toBe(404);
+    await missing.body?.cancel();
+    const postHealth = await fetch(`${base}/healthz`, { method: "POST" });
+    expect(postHealth.status).toBe(405);
+    await postHealth.body?.cancel();
+  });
+});
+
+describe("authentication", () => {
+  it("rejects a missing, wrong or duplicated secret and a missing, invalid or expired token", async () => {
+    const { base, fake } = await start();
+    const valid = await sign(ALICE);
+    const cases: PostOptions[] = [
+      { token: valid, secret: null },
+      { token: valid, secret: "" },
+      { token: valid, secret: "x".repeat(40) },
+      { token: valid, secret: [SECRET, SECRET] },
+      {},
+      { token: "not-a-jwt" },
+      { token: await sign(ALICE, Math.floor(Date.now() / 1000) - 3600) },
+    ];
+    for (const options of cases) {
+      const response = await post(base, { ...options, body: callTool("list_recordings") });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({
+        jsonrpc: "2.0",
+        error: { message: "unauthorized" },
+      });
+      expect(text).not.toContain(SECRET);
+      if (options.token) expect(text).not.toContain(options.token);
+    }
+    expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("MCP over HTTP", () => {
+  it("initialize, tools/list, and tools/call in a fresh request without initialize", async () => {
+    const { base, fake } = await start();
+    const token = await sign(ALICE);
+
+    const init = await post(base, { token });
+    expect(init.status).toBe(200);
+    const initBody = (await init.json()) as { result: { serverInfo: { name: string } } };
+    expect(initBody.result.serverInfo.name).toBe("meeting-insights-mcp");
+
+    const list = await post(base, { token, body: rpc("tools/list") });
+    expect(list.status).toBe(200);
+    const tools = ((await list.json()) as { result: { tools: Array<{ name: string }> } }).result
+      .tools;
+    expect(tools).toHaveLength(10);
+    expect(tools.map((t) => t.name)).not.toContain("get_audit_logs");
+
+    const text = await toolText(await post(base, { token, body: callTool("list_recordings") }));
+    expect(text).toContain(`rec-of-${ALICE}`);
+    expect(fake.calls).toEqual([
+      { method: "listUserRecordings", args: [ALICE, expect.any(Object)] },
+    ]);
+  });
+
+  it("two callers' overlapping requests each see only their own data", async () => {
+    const fake = fakeApi({ hold: true });
+    const { base } = await start(fake);
+    const [aliceToken, bobToken] = await Promise.all([sign(ALICE), sign(BOB)]);
+    const aliceResponse = post(base, { token: aliceToken, body: callTool("list_recordings") });
+    const bobResponse = post(base, { token: bobToken, body: callTool("list_recordings") });
+
+    // Both requests are inside the API at the same time; release them in reverse order.
+    await expect.poll(() => fake.pending.length).toBe(2);
+    const order = fake.pending.map((p) => p.upn);
+    expect(order.sort()).toEqual([ALICE, BOB]);
+    for (const p of [...fake.pending].reverse()) p.release();
+
+    const [aliceText, bobText] = await Promise.all([
+      aliceResponse.then(toolText),
+      bobResponse.then(toolText),
+    ]);
+    expect(aliceText).toContain(`rec-of-${ALICE}`);
+    expect(aliceText).not.toContain(BOB);
+    expect(bobText).toContain(`rec-of-${BOB}`);
+    expect(bobText).not.toContain(ALICE);
+  });
+
+  it("shares the access cache across requests of one caller, never across callers", async () => {
+    const { base, fake } = await start();
+    const aliceToken = await sign(ALICE);
+    for (let i = 0; i < 2; i += 1) {
+      const text = await toolText(
+        await post(base, {
+          token: aliceToken,
+          body: callTool("get_transcript", { id: ALICE_RECORDING }),
+        }),
+      );
+      expect(text).toContain("Good morning");
+    }
+    const lookups = () => fake.calls.filter((c) => c.method === "getRecording").length;
+    expect(lookups()).toBe(1);
+
+    const bobText = await toolText(
+      await post(base, {
+        token: await sign(BOB),
+        body: callTool("get_transcript", { id: ALICE_RECORDING }),
+      }),
+    );
+    expect(bobText).toMatch(/not found/i);
+    expect(bobText).not.toContain("Good morning");
+    expect(lookups()).toBe(2);
+    expect(fake.calls.filter((c) => c.method === "getTranscript")).toHaveLength(2);
+  });
+});
+
+describe("request body", () => {
+  it("over 1 MB → 413", async () => {
+    const { base, fake } = await start();
+    const response = await post(base, {
+      token: await sign(ALICE),
+      body: " ".repeat(MAX_BODY_BYTES + 1),
+    });
+    expect(response.status).toBe(413);
+    await response.body?.cancel();
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("a chunked body (no Content-Length) over 1 MB → 413", async () => {
+    const { base, fake } = await start();
+    const chunk = new TextEncoder().encode(" ".repeat(64 * 1024));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent > MAX_BODY_BYTES) return controller.close();
+        sent += chunk.length;
+        controller.enqueue(chunk);
+      },
+    });
+    const response = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        authorization: `Bearer ${await sign(ALICE)}`,
+        [GATEWAY_SECRET_HEADER]: SECRET,
+      },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(response.status).toBe(413);
+    await response.body?.cancel();
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("invalid JSON → 400 with JSON-RPC -32700", async () => {
+    const { base } = await start();
+    const response = await post(base, { token: await sign(ALICE), body: "{not json" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ jsonrpc: "2.0", error: { code: -32700 } });
+  });
+});
+
+describe("logging", () => {
+  it("never logs a token, the secret or an email above debug level", async () => {
+    const { base, logger } = await start();
+    const token = await sign(ALICE);
+    await toolText(await post(base, { token, body: callTool("list_recordings") }));
+    const rejected = await post(base, { token, secret: "x".repeat(40) });
+    await rejected.body?.cancel();
+    const badToken = await post(base, { token: `${token}x` });
+    await badToken.body?.cancel();
+
+    const visible = logger.lines.filter((line) => !line.startsWith("debug "));
+    expect(visible.some((line) => line.includes("listening"))).toBe(true);
+    for (const line of logger.lines) {
+      expect(line).not.toContain(token);
+      expect(line).not.toContain(SECRET);
+    }
+    for (const line of visible) expect(line).not.toMatch(/@example\.com/);
+  });
+});

@@ -228,6 +228,21 @@ describe("gateway acceptance: lists never contain a recording the caller neither
       expect(paths).toEqual([]);
     },
   );
+
+  // The `upn` argument has no length limit of its own: its check must stay linear.
+  it.each(["list_user_recordings", "list_user_recordings_with_insights"])(
+    "%s with a huge run of spaces in upn is refused fast and makes no call",
+    async (tool) => {
+      const started = performance.now();
+      const { result, paths } = await call(tool, {
+        upn: "a" + " ".repeat(200_000) + "b@example.com",
+      });
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(result.isError).toBe(true);
+      expect(result.content[0]!.text).toBe("NOT_PERMITTED: not permitted in gateway mode");
+      expect(paths).toEqual([]);
+    },
+  );
 });
 
 describe("gateway acceptance: logs are unreachable", () => {

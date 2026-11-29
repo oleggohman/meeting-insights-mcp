@@ -2,7 +2,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
-import { canonicalEmail } from "../config.js";
+import { canonicalEmail, stripSpaces } from "../config.js";
 
 /** Allowed clock skew for `exp` and `nbf`, in seconds. */
 export const CLOCK_TOLERANCE_SECONDS = 60;
@@ -75,7 +75,7 @@ export function createCallerVerifier(options: CallerVerifierOptions): CallerVeri
       throw new AuthError(typeof code === "string" ? code : "verification failed");
     }
 
-    const raw = typeof payload.email === "string" ? payload.email.replace(/^ +| +$/g, "") : "";
+    const raw = typeof payload.email === "string" ? stripSpaces(payload.email) : "";
     if (!raw) throw new AuthError("no email claim", { signedWithoutEmail: true });
     // Validated, not repaired: a claim that only looks like an address (other whitespace, an
     // invisible character, a compatibility or decomposed letter) is refused, never folded.

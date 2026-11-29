@@ -29171,8 +29171,17 @@ function normalizeHost(raw) {
   return FQDN_RE.test(host) ? host : void 0;
 }
 var EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+$/u;
+var MAX_EMAIL_LENGTH = 320;
+function stripSpaces(raw) {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 32) start += 1;
+  while (end > start && raw.charCodeAt(end - 1) === 32) end -= 1;
+  return raw.slice(start, end);
+}
 function canonicalEmail(raw) {
-  const email3 = raw.replace(/^ +| +$/g, "");
+  const email3 = stripSpaces(raw);
+  if (email3.length > MAX_EMAIL_LENGTH) return void 0;
   if (!EMAIL_RE.test(email3) || email3.normalize("NFKC") !== email3) return void 0;
   const folded = email3.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   return folded.normalize("NFKC") === folded ? folded : void 0;
@@ -30109,7 +30118,7 @@ function createCallerVerifier(options) {
       const code = error62.code;
       throw new AuthError(typeof code === "string" ? code : "verification failed");
     }
-    const raw = typeof payload.email === "string" ? payload.email.replace(/^ +| +$/g, "") : "";
+    const raw = typeof payload.email === "string" ? stripSpaces(payload.email) : "";
     if (!raw) throw new AuthError("no email claim", { signedWithoutEmail: true });
     const email3 = canonicalEmail(raw);
     if (!email3) throw new AuthError("malformed email claim");

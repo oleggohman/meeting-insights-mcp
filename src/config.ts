@@ -87,16 +87,34 @@ export function normalizeHost(raw: string): string | undefined {
 // unassigned or private-use character (Unicode category C, e.g. U+FEFF or U+200B).
 const EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+$/u;
 
+/** Longest email address accepted (RFC 3696 erratum: 64 + "@" + 255). */
+const MAX_EMAIL_LENGTH = 320;
+
+/**
+ * Removes leading and trailing ASCII spaces (U+0020 only) in linear time. A regex such as
+ * `/ +$/` backtracks quadratically on a long interior run of spaces.
+ */
+export function stripSpaces(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 0x20) start += 1;
+  while (end > start && raw.charCodeAt(end - 1) === 0x20) end -= 1;
+  return raw.slice(start, end);
+}
+
 /**
  * The one canonical form of an email used for every identity comparison (the caller's `email`
  * claim, the admin list, `upn` arguments, recording owners and participants). Nothing is folded
  * onto another address: only surrounding ASCII spaces are removed and only A-Z is lower-cased.
  * Undefined, never a "repaired" value, when the input has any other whitespace, a control or
- * format character, or is not NFKC-normalized (the Kelvin sign, fullwidth or decomposed letters)
- * before or after folding. Other letters are compared exactly as written. Idempotent.
+ * format character, is longer than 320 characters, or is not NFKC-normalized (the Kelvin sign,
+ * fullwidth or decomposed letters) before or after folding. Other letters are compared exactly
+ * as written. Idempotent.
  */
 export function canonicalEmail(raw: string): string | undefined {
-  const email = raw.replace(/^ +| +$/g, "");
+  const email = stripSpaces(raw);
+  // Checked first, so the work below is bounded whatever the caller sends.
+  if (email.length > MAX_EMAIL_LENGTH) return undefined;
   if (!EMAIL_RE.test(email) || email.normalize("NFKC") !== email) return undefined;
   const folded = email.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   return folded.normalize("NFKC") === folded ? folded : undefined;

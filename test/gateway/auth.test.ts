@@ -277,6 +277,16 @@ describe("createCallerVerifier", () => {
       expect(error.message).toBe("unauthorized");
     });
 
+    it("refuses a claim with a long interior run of spaces without super-linear work", async () => {
+      const verify = await verifier();
+      const email = "a" + " ".repeat(200_000) + "b@example.com";
+      const token = await sign({ claims: { email } });
+      const started = performance.now();
+      const error = await expectAuthError(verify(`Bearer ${token}`));
+      expect(error.reason).toBe("malformed email claim");
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
     it("keeps a non-ASCII letter as written (only A-Z is folded)", async () => {
       const verify = await verifier();
       const token = await sign({ claims: { email: "J\u00D6RG@Example.com" } });

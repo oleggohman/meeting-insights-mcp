@@ -4,6 +4,7 @@ import {
   canonicalEmail,
   DEFAULT_HOST,
   loadConfig,
+  stripSpaces,
   type Config,
   type GatewaySettings,
 } from "../src/config.js";
@@ -522,9 +523,44 @@ describe("canonicalEmail", () => {
     expect(canonicalEmail(raw)).toBeUndefined();
   });
 
+  it("rejects an address longer than 320 characters, counted after the space strip", () => {
+    const domain = "@example.com";
+    const longest = "a".repeat(320 - domain.length) + domain;
+    expect(canonicalEmail(longest)).toBe(longest);
+    expect(canonicalEmail(`  ${longest}  `)).toBe(longest);
+    expect(canonicalEmail(`a${longest}`)).toBeUndefined();
+  });
+
+  // The cost is linear in the input: a caller-supplied `upn` is bounded only by the body limit.
+  it.each([
+    ["an interior run of spaces", "a" + " ".repeat(200_000) + "b@example.com"],
+    ["1 MiB of spaces around an interior letter", " ".repeat(524_288) + "a" + " ".repeat(524_288)],
+    ["1 MiB of spaces", " ".repeat(1_048_576)],
+    ["a 1 MiB local part", "a".repeat(1_048_576) + "@example.com"],
+    ["1 MiB of @", "@".repeat(1_048_576)],
+    ["1 MiB of capitals", "A".repeat(1_048_576) + "@example.com"],
+  ])("rejects %s without super-linear work", (_label, raw) => {
+    const started = performance.now();
+    expect(canonicalEmail(raw)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("never maps a non-ASCII look-alike onto an ASCII address", () => {
     for (const raw of ["mi\u212Ae@example.com", "m\u0130ke@example.com", "mik\u0435@example.com"]) {
       expect(canonicalEmail(raw)).not.toBe("mike@example.com");
     }
+  });
+});
+
+describe("stripSpaces", () => {
+  it.each([
+    ["", ""],
+    ["   ", ""],
+    ["a", "a"],
+    ["  a b  ", "a b"],
+    // Only U+0020 is removed: other whitespace stays and is refused later.
+    [" \ta\u00A0 ", "\ta\u00A0"],
+  ])("%j → %j", (raw, expected) => {
+    expect(stripSpaces(raw)).toBe(expected);
   });
 });

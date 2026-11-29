@@ -1,0 +1,5 @@
+{
+  "note": "Simulated meeting-insights MCP tool results. All data is fictional.",
+  "check_connection": {"error": "Configuration error: MeetingInsights_CLIENT_ID is not set; MeetingInsights_CLIENT_SECRET is not set"},
+  "list_recordings": {"error": "Configuration error: MeetingInsights_CLIENT_ID is not set; MeetingInsights_CLIENT_SECRET is not set"}
+}

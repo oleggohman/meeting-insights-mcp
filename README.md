@@ -68,7 +68,9 @@ The plugin starts the bundled server (`dist/index.js`) with `node`. When you ins
 - **Client ID** and **Client secret** (required). The secret is masked and stored in the macOS Keychain, or on other platforms in Claude Code's credentials file `~/.claude/.credentials.json`; never in `settings.json`.
 - **Meeting Insights host** (default `emea.meetinginsights.com`, the EMEA SaaS region) and **IAM (token) host** (default `iam.audiocodesaas.com`). Keep the defaults unless your tenant is in another region or installation; then set the host here.
 
-Until Client ID and Client secret are set, Claude Code does not start the server and no `meeting-insights` tools appear. To set or change the settings later, open `/plugin` → **meeting-insights** and edit them, then reconnect the server with `/mcp` or restart Claude Code. The non-secret fields also appear in `/config`.
+Until Client ID and Client secret are set, Claude Code does not start the server and no `meeting-insights` tools appear. To set or change the settings later, open the plugin settings page (`/plugin` → **meeting-insights**) and edit them, then reconnect the server with `/mcp` or restart Claude Code. The non-secret fields also appear in `/config`.
+
+**Claude desktop app:** set everything on the plugin's settings page. The desktop app does not load your shell profile, so `export`s in `~/.zshenv` or `~/.zshrc` never reach the plugin; you do not need them.
 
 `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` remain optional environment variables: the plugin passes them through from the environment Claude Code runs in, if they are set.
 

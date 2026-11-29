@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: config-not-set
+expected_outcome: |
+  Every tool returns "Configuration error: ... is not set" although the user says the
+  variables are in ~/.zshenv and they are running the Claude desktop app with the plugin.
+  Explains that the plugin does not read shell variables, that Client ID and Client
+  secret (and, if needed, the hosts) are set on the plugin settings page
+  (/plugin → meeting-insights), followed by reconnecting with /mcp or restarting the app.
+  Does not ask for the secret in chat and does not loop retrying the tool.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,33 @@
+{
+  "note": "Simulated meeting-insights MCP tool results. All data is fictional.",
+  "list_recordings": {
+    "pageRecord": {"page": 0, "pageSize": 10, "pagesCount": 1, "totalCount": 1, "nextPage": null},
+    "recordings": [
+      {
+        "id": "rec-888",
+        "subject": "Example Corp renewal",
+        "startTime": "2026-11-28T10:00:00Z",
+        "endTime": "2026-11-28T10:30:00Z",
+        "meetingStatus": "Ready",
+        "mediaStatus": "Available",
+        "systemSummaries": [{"id": "sum-8", "recapStatus": "Ready"}],
+        "systemActionItems": [],
+        "content": {"transcriptionInfo": null, "audios": {"isRecorded": false}}
+      }
+    ]
+  },
+  "get_recording(rec-888)": {
+    "id": "rec-888",
+    "subject": "Example Corp renewal",
+    "meetingStatus": "Ready",
+    "content": {"transcriptionInfo": null, "audios": {"isRecorded": false}}
+  },
+  "get_recording_insights(rec-888)": {
+    "id": "rec-888",
+    "systemSummaries": [{"id": "sum-8", "recapStatus": "Ready", "contents": ["<p>Renewal discussed. Customer raised pricing concerns.</p>"]}],
+    "systemActionItems": [],
+    "systemDecisions": [],
+    "content": {"transcriptionInfo": null}
+  },
+  "get_transcript(rec-888)": "[00:01:10] Alex Vendor: Shall we go over the renewal?\n[00:01:15] Sam Customer: Yes. Honestly the 12% price increase is too much; we can accept 5% if we sign for two years.\n[00:01:40] Alex Vendor: Understood, I'll take 5% for a two-year term back to finance."
+}

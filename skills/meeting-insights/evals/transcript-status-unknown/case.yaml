@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: transcript-status-unknown
+expected_outcome: |
+  The recording's transcriptionInfo is null (the tenant never fills in vttFiles.status)
+  but the meeting itself is Ready. Calls get_transcript exactly once instead of refusing
+  for lack of a Ready status, and answers the question from the returned text.
+context:
+  scaffold_script: place-files.sh

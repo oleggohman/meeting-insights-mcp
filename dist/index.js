@@ -38358,7 +38358,7 @@ function registerRecordingDetailTools(server, run) {
 }
 
 // src/version.ts
-var VERSION = true ? "0.2.0" : pkg.version;
+var VERSION = true ? "0.2.1" : pkg.version;
 
 // src/server.ts
 var SERVER_NAME = "meeting-insights-mcp";

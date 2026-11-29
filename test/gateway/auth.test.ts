@@ -102,12 +102,17 @@ async function verifier() {
   return createCallerVerifier({ jwksUrl, issuer: ISSUER, audience: AUDIENCE });
 }
 
-async function expectAuthError(promise: Promise<unknown>): Promise<AuthError> {
+/** Every rejection is an AuthError; only a valid token without an email is `signedWithoutEmail`. */
+async function expectAuthError(
+  promise: Promise<unknown>,
+  signedWithoutEmail = false,
+): Promise<AuthError> {
   const error = await promise.then(
     () => undefined,
     (e: unknown) => e,
   );
   expect(error).toBeInstanceOf(AuthError);
+  expect((error as AuthError).signedWithoutEmail).toBe(signedWithoutEmail);
   return error as AuthError;
 }
 
@@ -230,6 +235,29 @@ describe("createCallerVerifier", () => {
               .setExpirationTime(nowSec() + 300)
               .sign(keyA.privateKey)
           : await sign({ claims });
+      const error = await expectAuthError(verify(`Bearer ${token}`), true);
+      expect(error.reason).toBe("no email claim");
+      expect(error.message).toBe("unauthorized");
+    });
+
+    // Thunks: the key pairs only exist once beforeAll has run.
+    it.each<[string, () => SignOptions]>([
+      ["expired", () => ({ exp: nowSec() - 120 })],
+      ["wrong audience", () => ({ audience: "other-server" })],
+      ["wrong issuer", () => ({ issuer: "https://evil.example.com" })],
+      ["bad signature", () => ({ key: foreign })],
+      ["unknown kid", () => ({ key: keyB })],
+      ["no exp", () => ({ exp: null })],
+    ])("no email claim and %s is a plain rejection", async (_label, opts) => {
+      const verify = await verifier();
+      const token = await sign({ ...opts(), claims: { email: undefined } });
+      const error = await expectAuthError(verify(`Bearer ${token}`));
+      expect(error.reason).not.toBe("no email claim");
+    });
+
+    it("alg none without an email claim is a plain rejection", async () => {
+      const verify = await verifier();
+      const token = `${b64({ alg: "none", kid: keyA.kid })}.${b64(payload({ email: undefined }))}.`;
       await expectAuthError(verify(`Bearer ${token}`));
     });
 

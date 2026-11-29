@@ -580,6 +580,112 @@ describe("anonymous discovery (secret, no Authorization)", () => {
   });
 });
 
+/** A LiteLLM token without an `email` claim (dashboard user, proxy admin, key with no user). */
+async function signWithoutEmail(
+  options: {
+    exp?: number;
+    audience?: string;
+    key?: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
+  } = {},
+): Promise<string> {
+  return new SignJWT({ scope: "mcp" })
+    .setProtectedHeader({ alg: "RS256", kid: "kid-1" })
+    .setIssuer(ISSUER)
+    .setAudience(options.audience ?? AUDIENCE)
+    .setSubject("admin")
+    .setIssuedAt()
+    .setExpirationTime(options.exp ?? Math.floor(Date.now() / 1000) + 300)
+    .sign(options.key ?? privateKey);
+}
+
+describe("signed discovery without an email claim", () => {
+  it("tools/list → the same 10 gateway tools, nothing touched", async () => {
+    const { base, touched } = await startUntouchable();
+    const response = await post(base, { token: await signWithoutEmail(), body: rpc("tools/list") });
+    expect(response.status).toBe(200);
+    const tools = ((await response.json()) as { result: { tools: unknown[] } }).result.tools;
+    expect(touched).toEqual([]);
+
+    const signed = await post(base, { token: await sign(ALICE), body: rpc("tools/list") });
+    const signedTools = ((await signed.json()) as { result: { tools: unknown[] } }).result.tools;
+    expect(tools).toHaveLength(10);
+    expect(tools).toEqual(signedTools);
+  });
+
+  it("initialize → 200", async () => {
+    const { base, touched } = await startUntouchable();
+    const response = await post(base, { token: await signWithoutEmail() });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { result: { serverInfo: { name: string } } };
+    expect(body.result.serverInfo.name).toBe("meeting-insights-mcp");
+    expect(touched).toEqual([]);
+  });
+
+  it("any data method → 401 and nothing touched", async () => {
+    const { base, touched } = await startUntouchable();
+    const token = await signWithoutEmail();
+    const bodies = [
+      callTool("list_recordings"),
+      callTool("check_connection"),
+      rpc("resources/list"),
+      rpc("prompts/get", { name: "meeting_brief", arguments: { id: "rec-alice" } }),
+      `[${rpc("tools/list")},${callTool("list_recordings")}]`,
+    ];
+    for (const body of bodies) {
+      const response = await post(base, { token, body });
+      expect(response.status, body).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      expect(await response.json()).toMatchObject({ error: { message: "unauthorized" } });
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it("an expired, wrong-audience or badly signed token without email is still 401", async () => {
+    const { base, touched } = await startUntouchable();
+    const other = await generateKeyPair("RS256");
+    const tokens = [
+      await signWithoutEmail({ exp: Math.floor(Date.now() / 1000) - 3600 }),
+      await signWithoutEmail({ audience: "other-server" }),
+      await signWithoutEmail({ key: other.privateKey }),
+    ];
+    for (const token of tokens) {
+      for (const body of [rpc("tools/list"), INITIALIZE()]) {
+        const response = await post(base, { token, body });
+        expect(response.status).toBe(401);
+        await response.body?.cancel();
+      }
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it("logs the methods at debug only, never the token", async () => {
+    const { base, logger } = await startUntouchable();
+    const token = await signWithoutEmail();
+    const response = await post(base, { token, body: rpc("tools/list") });
+    await response.body?.cancel();
+    const line = logger.lines.find((l) => l.includes("signed discovery request without email"));
+    expect(line).toBeDefined();
+    expect(line!.startsWith("debug ")).toBe(true);
+    expect(line).toContain("tools/list");
+    for (const l of logger.lines) {
+      expect(l).not.toContain(token);
+      expect(l).not.toContain(SECRET);
+    }
+  });
+
+  it("a data call logs the no-email reason", async () => {
+    const { base, logger } = await startUntouchable();
+    const response = await post(base, {
+      token: await signWithoutEmail(),
+      body: callTool("list_recordings"),
+    });
+    expect(response.status).toBe(401);
+    await response.body?.cancel();
+    const line = logger.lines.find((l) => l.includes("request rejected"));
+    expect(line).toContain("no email claim");
+  });
+});
+
 describe("request body", () => {
   it("over 1 MB → 413", async () => {
     const { base, fake } = await start();

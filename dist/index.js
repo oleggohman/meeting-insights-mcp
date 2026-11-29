@@ -30040,9 +30040,11 @@ var CLOCK_TOLERANCE_SECONDS = 60;
 var AuthError = class extends Error {
   name = "AuthError";
   reason;
-  constructor(reason) {
+  signedWithoutEmail;
+  constructor(reason, options = {}) {
     super("unauthorized");
     this.reason = reason;
+    this.signedWithoutEmail = options.signedWithoutEmail ?? false;
   }
 };
 var BEARER_RE = /^Bearer +(\S+)$/i;
@@ -30075,7 +30077,7 @@ function createCallerVerifier(options) {
       throw new AuthError(typeof code === "string" ? code : "verification failed");
     }
     const email3 = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-    if (!email3) throw new AuthError("no email claim");
+    if (!email3) throw new AuthError("no email claim", { signedWithoutEmail: true });
     return email3;
   };
 }
@@ -41867,13 +41869,18 @@ async function startGatewayServer(options) {
     }
     const authorization = req.headers.authorization;
     let caller;
+    let signedWithoutEmail = false;
     if (authorization !== void 0) {
       try {
         caller = await verifier(authorization);
       } catch (error62) {
-        const reason = error62 instanceof AuthError ? error62.reason : "verification failed";
-        logger.debug("gateway: request rejected", { reason });
-        return unauthorized(res);
+        if (error62 instanceof AuthError && error62.signedWithoutEmail) {
+          signedWithoutEmail = true;
+        } else {
+          const reason = error62 instanceof AuthError ? error62.reason : "verification failed";
+          logger.debug("gateway: request rejected", { reason });
+          return unauthorized(res);
+        }
       }
     }
     const body = await readBody(req);
@@ -41891,10 +41898,15 @@ async function startGatewayServer(options) {
     if (caller === void 0) {
       const methods = discoveryMethods(parsed);
       if (!methods) {
-        logger.debug("gateway: request rejected", { reason: "missing authorization" });
+        logger.debug("gateway: request rejected", {
+          reason: signedWithoutEmail ? "no email claim" : "missing authorization"
+        });
         return unauthorized(res);
       }
-      logger.debug("gateway: anonymous discovery request", { methods });
+      logger.debug(
+        signedWithoutEmail ? "gateway: signed discovery request without email" : "gateway: anonymous discovery request",
+        { methods }
+      );
       requestDeps = buildDiscoveryDeps({ config: config4, logger });
     } else {
       requestDeps = buildRequestDeps({ config: config4, base: deps, caller, cache: cache2, logger });

@@ -8,15 +8,19 @@ export const CLOCK_TOLERANCE_SECONDS = 60;
 
 /**
  * Any caller-authentication failure. The message is generic on purpose (it goes to the client);
- * `reason` is a short, token-free hint for debug logs.
+ * `reason` is a short, token-free hint for debug logs. `signedWithoutEmail` is true only when the
+ * token passed every check (signature, alg, iss, aud, exp/nbf, kid) and merely lacks an email:
+ * such a caller is authentic but has no identity to scope data to.
  */
 export class AuthError extends Error {
   override readonly name = "AuthError";
   readonly reason: string;
+  readonly signedWithoutEmail: boolean;
 
-  constructor(reason: string) {
+  constructor(reason: string, options: { signedWithoutEmail?: boolean } = {}) {
     super("unauthorized");
     this.reason = reason;
+    this.signedWithoutEmail = options.signedWithoutEmail ?? false;
   }
 }
 
@@ -70,7 +74,7 @@ export function createCallerVerifier(options: CallerVerifierOptions): CallerVeri
     }
 
     const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-    if (!email) throw new AuthError("no email claim");
+    if (!email) throw new AuthError("no email claim", { signedWithoutEmail: true });
     return email;
   };
 }

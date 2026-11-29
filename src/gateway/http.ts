@@ -1,6 +1,7 @@
 // Gateway-mode HTTP server: stateless Streamable HTTP behind LiteLLM, one McpServer per request,
 // bound to the caller identified by the LiteLLM-signed JWT. Unsigned requests (LiteLLM's health
-// checks and session handshake) may only discover the server, never reach data.
+// checks and session handshake) and validly signed tokens without an email (LiteLLM's dashboard
+// user, proxy admin, keys with no user email) may only discover the server, never reach data.
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -220,15 +221,22 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
       return unauthorized(res);
     }
     // A present Authorization header must verify; a bad token never falls back to discovery.
+    // The one exception is a token that passes every check but has no email: it is treated like
+    // an unsigned request (discovery only), since it is authentic but names no caller.
     const authorization = req.headers.authorization;
     let caller: string | undefined;
+    let signedWithoutEmail = false;
     if (authorization !== undefined) {
       try {
         caller = await verifier(authorization);
       } catch (error) {
-        const reason = error instanceof AuthError ? error.reason : "verification failed";
-        logger.debug("gateway: request rejected", { reason });
-        return unauthorized(res);
+        if (error instanceof AuthError && error.signedWithoutEmail) {
+          signedWithoutEmail = true;
+        } else {
+          const reason = error instanceof AuthError ? error.reason : "verification failed";
+          logger.debug("gateway: request rejected", { reason });
+          return unauthorized(res);
+        }
       }
     }
 
@@ -249,10 +257,17 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
     if (caller === undefined) {
       const methods = discoveryMethods(parsed);
       if (!methods) {
-        logger.debug("gateway: request rejected", { reason: "missing authorization" });
+        logger.debug("gateway: request rejected", {
+          reason: signedWithoutEmail ? "no email claim" : "missing authorization",
+        });
         return unauthorized(res);
       }
-      logger.debug("gateway: anonymous discovery request", { methods });
+      logger.debug(
+        signedWithoutEmail
+          ? "gateway: signed discovery request without email"
+          : "gateway: anonymous discovery request",
+        { methods },
+      );
       requestDeps = buildDiscoveryDeps({ config, logger });
     } else {
       requestDeps = buildRequestDeps({ config, base: deps, caller, cache, logger });

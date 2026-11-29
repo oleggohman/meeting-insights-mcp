@@ -901,6 +901,11 @@ describe("admin callers over HTTP", () => {
 });
 
 describe("request body", () => {
+  // The tests below size their bodies from the constant, so pin its value here.
+  it("the limit is 1 MiB", () => {
+    expect(MAX_BODY_BYTES).toBe(1_048_576);
+  });
+
   it("over 1 MB → 413", async () => {
     const { base, fake } = await start();
     const response = await post(base, {

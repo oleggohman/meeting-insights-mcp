@@ -13,7 +13,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Archive path -> repo path, in archive order. */
 const FILES = [
   ["manifest.json", "mcpb/manifest.json"],
-  ["server/index.js", "dist/index.js"],
+  // .mjs: the bundle is ESM and the archive has no package.json with "type": "module".
+  ["server/index.mjs", "dist/index.js"],
   ["LICENSE", "LICENSE"],
   ["THIRD_PARTY_NOTICES", "THIRD_PARTY_NOTICES"],
   ["README.md", "README.md"],

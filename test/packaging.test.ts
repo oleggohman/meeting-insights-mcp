@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,29 +157,58 @@ describe("Claude Code plugin manifest", () => {
   });
 });
 
-/** Reads a zip archive's entries (stored or deflated) without a dependency. */
+/**
+ * Reads a zip archive's entries without a dependency, checking that each local header agrees with
+ * its central-directory entry and that the end record is consistent, as a strict unzip would.
+ */
 function readZip(buf: Buffer): Map<string, Buffer> {
   const entries = new Map<string, Buffer>();
   const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-  expect(eocd, "end of central directory").toBeGreaterThanOrEqual(0);
+  expect(eocd, "end of central directory").toBe(buf.length - 22);
   const count = buf.readUInt16LE(eocd + 10);
-  let at = buf.readUInt32LE(eocd + 16);
+  expect(buf.readUInt16LE(eocd + 8), "entries on this disk").toBe(count);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdStart = buf.readUInt32LE(eocd + 16);
+  expect(cdStart + cdSize, "central directory ends at the end record").toBe(eocd);
+  let at = cdStart;
+  let expectedLocal = 0;
   for (let i = 0; i < count; i++) {
     expect(buf.readUInt32LE(at), "central directory header").toBe(0x02014b50);
+    const flags = buf.readUInt16LE(at + 8);
     const method = buf.readUInt16LE(at + 10);
+    const crc = buf.readUInt32LE(at + 16);
+    const packedSize = buf.readUInt32LE(at + 20);
+    const size = buf.readUInt32LE(at + 24);
     const nameLen = buf.readUInt16LE(at + 28);
     const extraLen = buf.readUInt16LE(at + 30);
     const commentLen = buf.readUInt16LE(at + 32);
+    const mode = buf.readUInt32LE(at + 38) >>> 16;
     const local = buf.readUInt32LE(at + 42);
     const name = buf.toString("utf8", at + 46, at + 46 + nameLen);
-    const dataAt = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-    const compressed = buf.subarray(dataAt, dataAt + buf.readUInt32LE(at + 20));
-    const data = method === 8 ? inflateRawSync(compressed) : compressed;
-    expect(data.length, name).toBe(buf.readUInt32LE(at + 24));
-    expect(crc32(data) >>> 0, `crc of ${name}`).toBe(buf.readUInt32LE(at + 16));
+    // UTF-8 names only: no encryption, no data descriptor; deflate; a regular rw-r--r-- file.
+    expect(flags, `flags of ${name}`).toBe(0x0800);
+    expect(method, `method of ${name}`).toBe(8);
+    expect(mode, `mode of ${name}`).toBe(0o100644);
+    // Entries are back to back, and the local header repeats the central entry.
+    expect(local, `offset of ${name}`).toBe(expectedLocal);
+    expect(buf.readUInt32LE(local), `local header of ${name}`).toBe(0x04034b50);
+    expect(buf.readUInt16LE(local + 6), `local flags of ${name}`).toBe(flags);
+    expect(buf.readUInt16LE(local + 8), `local method of ${name}`).toBe(method);
+    expect(buf.readUInt32LE(local + 14), `local crc of ${name}`).toBe(crc);
+    expect(buf.readUInt32LE(local + 18), `local compressed size of ${name}`).toBe(packedSize);
+    expect(buf.readUInt32LE(local + 22), `local size of ${name}`).toBe(size);
+    const localNameLen = buf.readUInt16LE(local + 26);
+    expect(buf.toString("utf8", local + 30, local + 30 + localNameLen), "local name").toBe(name);
+    const dataAt = local + 30 + localNameLen + buf.readUInt16LE(local + 28);
+    const data = inflateRawSync(buf.subarray(dataAt, dataAt + packedSize));
+    expect(data.length, name).toBe(size);
+    expect(crc32(data) >>> 0, `crc of ${name}`).toBe(crc);
     entries.set(name, Buffer.from(data));
+    expectedLocal = dataAt + packedSize;
     at += 46 + nameLen + extraLen + commentLen;
   }
+  expect(expectedLocal, "central directory follows the last entry").toBe(cdStart);
+  expect(at, "central directory size").toBe(eocd);
   return entries;
 }
 
@@ -204,10 +233,10 @@ describe("Claude Desktop extension (.mcpb)", () => {
   it("runs the bundle with node from the extension directory", () => {
     expect(manifest().server).toEqual({
       type: "node",
-      entry_point: "server/index.js",
+      entry_point: "server/index.mjs",
       mcp_config: {
         command: "node",
-        args: ["${__dirname}/server/index.js"],
+        args: ["${__dirname}/server/index.mjs"],
         env: {
           MeetingInsights_CLIENT_ID: "${user_config.client_id}",
           MeetingInsights_CLIENT_SECRET: "${user_config.client_secret}",
@@ -260,13 +289,67 @@ describe("Claude Desktop extension (.mcpb)", () => {
       expect(result.status, result.stderr).toBe(0);
       const entries = readZip(readFileSync(out));
       expect([...entries.keys()].sort()).toEqual(
-        ["LICENSE", "README.md", "THIRD_PARTY_NOTICES", "manifest.json", "server/index.js"].sort(),
+        ["LICENSE", "README.md", "THIRD_PARTY_NOTICES", "manifest.json", "server/index.mjs"].sort(),
       );
-      expect(entries.get("server/index.js")!.equals(readFileSync(BUNDLE))).toBe(true);
+      expect(entries.get("server/index.mjs")!.equals(readFileSync(BUNDLE))).toBe(true);
       expect(
         entries.get("manifest.json")!.equals(readFileSync(join(ROOT, "mcpb", "manifest.json"))),
       ).toBe(true);
       expect(entries.get("LICENSE")!.equals(readFileSync(join(ROOT, "LICENSE")))).toBe(true);
+    }, 30_000);
+
+    it("the unpacked server starts as ESM without a package.json, also with no syntax detection", async () => {
+      // Node before 20.19 / 22.7 loads a .js file without a package.json as CommonJS; the bundle is ESM.
+      dir = mkdtempSync(join(tmpdir(), "mi-mcpb-"));
+      const out = join(dir, "x.mcpb");
+      expect(pack(out).status).toBe(0);
+      const entries = readZip(readFileSync(out));
+      const server = join(dir, "server");
+      mkdirSync(server);
+      for (const [name, data] of entries) writeFileSync(join(dir, name), data);
+      const manifest = JSON.parse(entries.get("manifest.json")!.toString("utf8")) as {
+        server: { entry_point: string; mcp_config: { args: string[] } };
+      };
+      const entry = join(dir, manifest.server.entry_point);
+      expect(manifest.server.mcp_config.args).toEqual([
+        `\${__dirname}/${manifest.server.entry_point}`,
+      ]);
+      const proc = spawn(process.execPath, ["--no-experimental-detect-module", entry], {
+        cwd: dir,
+        env: cleanEnv(),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      proc.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+      try {
+        const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+          proc.on("exit", (code) => reject(new Error(`exited early (${code}): ${stderr}`)));
+          proc.stdout.on("data", (chunk: Buffer) => {
+            stdout += chunk.toString();
+            const line = stdout.split("\n").find((l) => l.trim());
+            if (stdout.includes("\n") && line) resolve(JSON.parse(line) as Record<string, unknown>);
+          });
+          proc.stdin.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                clientInfo: { name: "t", version: "0" },
+              },
+            })}\n`,
+          );
+        });
+        expect(reply).toMatchObject({
+          id: 1,
+          result: { serverInfo: { name: "meeting-insights-mcp", version: pkg.version } },
+        });
+      } finally {
+        proc.kill("SIGKILL");
+      }
     }, 30_000);
 
     it("is reproducible: two packs are byte-identical", () => {

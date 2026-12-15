@@ -89,7 +89,7 @@ Version 0.2.0 takes its settings from the plugin settings. The plugin no longer 
 
 For Claude Desktop Chat and Cowork. Download `meeting-insights-<version>.mcpb` from the [latest GitHub release](https://github.com/oleggohman/meeting-insights-mcp/releases/latest), then double-click it, or drag it onto **Settings → Extensions** in Claude Desktop, and choose **Install**.
 
-Claude Desktop asks for the same settings as the plugin: **Client ID** and **Client secret** (required; the secret is stored in the operating system's secure storage, the Keychain on macOS) and the two hosts (defaults `emea.meetinginsights.com` and `iam.audiocodesaas.com`). To change them later, open **Settings → Extensions → Meeting Insights**. The extension runs the same bundle with the Node.js built into Claude Desktop. It does not include the `meeting-insights` skill, and `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` keep their defaults.
+Claude Desktop asks for the same settings as the plugin: **Client ID** and **Client secret** (required; the secret is stored in the operating system's secure storage, the Keychain on macOS) and the two hosts (defaults `emea.meetinginsights.com` and `iam.audiocodesaas.com`). To change them later, open **Settings → Extensions → Meeting Insights**. The extension runs the same bundle (`server/index.mjs`) with the Node.js that Claude Desktop provides (Node.js 20 or later). It does not include the `meeting-insights` skill, and `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` keep their defaults.
 
 The extension is not signed, so Claude Desktop may show it as unverified.
 

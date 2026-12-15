@@ -1,0 +1,63 @@
+{
+  "manifest_version": "0.3",
+  "name": "meeting-insights",
+  "display_name": "Meeting Insights",
+  "version": "0.4.0",
+  "description": "MCP server for the AudioCodes Meeting Insights Integration REST API: recordings, insights, transcripts and monitoring logs",
+  "author": {
+    "name": "oleggohman"
+  },
+  "homepage": "https://github.com/oleggohman/meeting-insights-mcp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/oleggohman/meeting-insights-mcp"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": {
+        "MeetingInsights_CLIENT_ID": "${user_config.client_id}",
+        "MeetingInsights_CLIENT_SECRET": "${user_config.client_secret}",
+        "MeetingInsights_HOST": "${user_config.host}",
+        "MeetingInsights_IAM_HOST": "${user_config.iam_host}"
+      }
+    }
+  },
+  "user_config": {
+    "client_id": {
+      "type": "string",
+      "title": "Client ID",
+      "description": "Client ID of the Meeting Insights API application (Admin Settings → Integrations → API Configuration)",
+      "required": true
+    },
+    "client_secret": {
+      "type": "string",
+      "title": "Client secret",
+      "description": "Client secret of that API application",
+      "required": true,
+      "sensitive": true
+    },
+    "host": {
+      "type": "string",
+      "title": "Meeting Insights host",
+      "description": "API host, e.g. emea.meetinginsights.com (EMEA SaaS). Change it for other regions or installations.",
+      "default": "emea.meetinginsights.com"
+    },
+    "iam_host": {
+      "type": "string",
+      "title": "IAM (token) host",
+      "description": "Token endpoint host. Keep the default unless AudioCodes gave you another one.",
+      "default": "iam.audiocodesaas.com"
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}

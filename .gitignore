@@ -6,4 +6,5 @@ coverage/
 .boost/
 .claude/
 *.log
+*.mcpb
 .DS_Store

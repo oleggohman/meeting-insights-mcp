@@ -75,7 +75,7 @@ The plugin starts the bundled server (`dist/index.js`) with `node`. When you ins
 
 Until Client ID and Client secret are set, Claude Code does not start the server and no `meeting-insights` tools appear. To set or change the settings later, open the plugin settings page (`/plugin` → **meeting-insights**) and edit them, then reconnect the server with `/mcp` or restart Claude Code. The non-secret fields also appear in `/config`.
 
-**Claude desktop app:** set everything on the plugin's settings page. The desktop app does not load your shell profile, so `export`s in `~/.zshenv` or `~/.zshrc` never reach the plugin; you do not need them.
+**Claude desktop app:** the plugin runs only in the desktop app's Code tab. Chat and Cowork drop plugin servers that use plugin settings (`user_config`); install the [Claude Desktop extension](#as-a-claude-desktop-extension-mcpb) there instead. In the Code tab, set everything on the plugin's settings page. The desktop app does not load your shell profile, so `export`s in `~/.zshenv` or `~/.zshrc` never reach the plugin; you do not need them.
 
 `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` remain optional environment variables: the plugin passes them through from the environment Claude Code runs in, if they are set.
 
@@ -84,6 +84,16 @@ The plugin also installs the `meeting-insights` skill.
 #### Upgrading from 0.1.0
 
 Version 0.2.0 takes its settings from the plugin settings. The plugin no longer reads `MeetingInsights_CLIENT_ID`, `MeetingInsights_CLIENT_SECRET`, `MeetingInsights_HOST` or `MeetingInsights_IAM_HOST` exported in your shell. After upgrading, open `/plugin` → **meeting-insights**, enter the Client ID, the Client secret and, if you used non-default hosts, the hosts, then reconnect the server with `/mcp` or restart Claude Code. Until you do, no `meeting-insights` tools appear. The host now defaults to the EMEA region (`emea.meetinginsights.com`): if your tenant is outside EMEA, set the **Meeting Insights host** there. You can then remove the exported variables from your shell profile, unless a manual setup still uses them. `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` are still read from the environment.
+
+### As a Claude Desktop extension (.mcpb)
+
+For Claude Desktop Chat and Cowork. Download `meeting-insights-<version>.mcpb` from the [latest GitHub release](https://github.com/oleggohman/meeting-insights-mcp/releases/latest), then double-click it, or drag it onto **Settings → Extensions** in Claude Desktop, and choose **Install**.
+
+Claude Desktop asks for the same settings as the plugin: **Client ID** and **Client secret** (required; the secret is stored in the operating system's secure storage, the Keychain on macOS) and the two hosts (defaults `emea.meetinginsights.com` and `iam.audiocodesaas.com`). To change them later, open **Settings → Extensions → Meeting Insights**. The extension runs the same bundle with the Node.js built into Claude Desktop. It does not include the `meeting-insights` skill, and `MeetingInsights_TIMEOUT_MS` and `MeetingInsights_LOG_LEVEL` keep their defaults.
+
+The extension is not signed, so Claude Desktop may show it as unverified.
+
+To build it yourself from a checkout: `npm run pack:mcpb` writes `meeting-insights-<version>.mcpb` to the repository root from `mcpb/manifest.json` and the committed `dist/index.js`. The pack is reproducible: the same commit gives the same bytes.
 
 ### Manual setup
 

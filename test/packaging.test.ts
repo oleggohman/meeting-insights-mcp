@@ -3,6 +3,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { crc32, inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import { DEFAULT_HOST, DEFAULT_IAM_HOST } from "../src/config.js";
@@ -153,6 +154,134 @@ describe("Claude Code plugin manifest", () => {
     expect(frontmatter, "SKILL.md must start with a YAML frontmatter block").toBeDefined();
     const version = /^version:\s*["']?([^"'\s]+)["']?\s*$/m.exec(frontmatter!)?.[1];
     expect(version).toBe(pkg.version);
+  });
+});
+
+/** Reads a zip archive's entries (stored or deflated) without a dependency. */
+function readZip(buf: Buffer): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>();
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  expect(eocd, "end of central directory").toBeGreaterThanOrEqual(0);
+  const count = buf.readUInt16LE(eocd + 10);
+  let at = buf.readUInt32LE(eocd + 16);
+  for (let i = 0; i < count; i++) {
+    expect(buf.readUInt32LE(at), "central directory header").toBe(0x02014b50);
+    const method = buf.readUInt16LE(at + 10);
+    const nameLen = buf.readUInt16LE(at + 28);
+    const extraLen = buf.readUInt16LE(at + 30);
+    const commentLen = buf.readUInt16LE(at + 32);
+    const local = buf.readUInt32LE(at + 42);
+    const name = buf.toString("utf8", at + 46, at + 46 + nameLen);
+    const dataAt = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    const compressed = buf.subarray(dataAt, dataAt + buf.readUInt32LE(at + 20));
+    const data = method === 8 ? inflateRawSync(compressed) : compressed;
+    expect(data.length, name).toBe(buf.readUInt32LE(at + 24));
+    expect(crc32(data) >>> 0, `crc of ${name}`).toBe(buf.readUInt32LE(at + 16));
+    entries.set(name, Buffer.from(data));
+    at += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+describe("Claude Desktop extension (.mcpb)", () => {
+  const manifest = () => readJson("mcpb/manifest.json");
+
+  it("mcpb/manifest.json follows MCPB manifest 0.3 and matches package.json", () => {
+    expect(manifest()).toMatchObject({
+      manifest_version: "0.3",
+      name: "meeting-insights",
+      display_name: "Meeting Insights",
+      version: pkg.version,
+      author: { name: "oleggohman" },
+      homepage: "https://github.com/oleggohman/meeting-insights-mcp",
+      repository: { type: "git", url: "https://github.com/oleggohman/meeting-insights-mcp" },
+      license: "MIT",
+      compatibility: { platforms: ["darwin", "win32", "linux"], runtimes: { node: ">=20.0.0" } },
+    });
+    expect(manifest().description).toBe(readJson(".claude-plugin/plugin.json").description);
+  });
+
+  it("runs the bundle with node from the extension directory", () => {
+    expect(manifest().server).toEqual({
+      type: "node",
+      entry_point: "server/index.js",
+      mcp_config: {
+        command: "node",
+        args: ["${__dirname}/server/index.js"],
+        env: {
+          MeetingInsights_CLIENT_ID: "${user_config.client_id}",
+          MeetingInsights_CLIENT_SECRET: "${user_config.client_secret}",
+          MeetingInsights_HOST: "${user_config.host}",
+          MeetingInsights_IAM_HOST: "${user_config.iam_host}",
+        },
+      },
+    });
+  });
+
+  it("user_config is the plugin's userConfig: same fields, defaults, and only the secret sensitive", () => {
+    expect(manifest().user_config).toEqual(USER_CONFIG);
+    const config = manifest().user_config as Record<string, Record<string, unknown>>;
+    expect(config.host?.default).toBe(DEFAULT_HOST);
+    expect(config.iam_host?.default).toBe(DEFAULT_IAM_HOST);
+    expect(
+      Object.entries(config)
+        .filter(([, v]) => v.sensitive === true)
+        .map(([k]) => k),
+    ).toEqual(["client_secret"]);
+    const raw = readFileSync(join(ROOT, "mcpb", "manifest.json"), "utf8");
+    const referenced = new Set([...raw.matchAll(/\$\{user_config\.([^}]+)\}/g)].map((m) => m[1]!));
+    expect([...referenced].sort()).toEqual(Object.keys(config).sort());
+  });
+
+  it("*.mcpb archives are git-ignored", () => {
+    const status = spawnSync("git", ["check-ignore", "-q", "meeting-insights-0.0.0.mcpb"], {
+      cwd: ROOT,
+    }).status;
+    expect(status).toBe(0);
+  });
+
+  describe("npm run pack:mcpb", () => {
+    let dir: string | undefined;
+    afterEach(() => {
+      if (dir) rmSync(dir, { recursive: true, force: true });
+      dir = undefined;
+    });
+
+    const pack = (out: string) =>
+      spawnSync(process.execPath, [join(ROOT, "scripts", "pack-mcpb.mjs"), out], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+
+    it("packs the manifest, the committed bundle and the licence files, nothing else", () => {
+      dir = mkdtempSync(join(tmpdir(), "mi-mcpb-"));
+      const out = join(dir, "x.mcpb");
+      const result = pack(out);
+      expect(result.status, result.stderr).toBe(0);
+      const entries = readZip(readFileSync(out));
+      expect([...entries.keys()].sort()).toEqual(
+        ["LICENSE", "README.md", "THIRD_PARTY_NOTICES", "manifest.json", "server/index.js"].sort(),
+      );
+      expect(entries.get("server/index.js")!.equals(readFileSync(BUNDLE))).toBe(true);
+      expect(
+        entries.get("manifest.json")!.equals(readFileSync(join(ROOT, "mcpb", "manifest.json"))),
+      ).toBe(true);
+      expect(entries.get("LICENSE")!.equals(readFileSync(join(ROOT, "LICENSE")))).toBe(true);
+    }, 30_000);
+
+    it("is reproducible: two packs are byte-identical", () => {
+      dir = mkdtempSync(join(tmpdir(), "mi-mcpb-"));
+      const a = join(dir, "a.mcpb");
+      const b = join(dir, "b.mcpb");
+      expect(pack(a).status).toBe(0);
+      expect(pack(b).status).toBe(0);
+      expect(readFileSync(a).equals(readFileSync(b))).toBe(true);
+    }, 30_000);
+
+    it("defaults to meeting-insights-<version>.mcpb at the repo root", async () => {
+      const { defaultOutfile } = await import("../scripts/pack-mcpb.mjs");
+      expect(defaultOutfile()).toBe(join(ROOT, `meeting-insights-${pkg.version}.mcpb`));
+    });
   });
 });
 

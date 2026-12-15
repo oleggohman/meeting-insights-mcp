@@ -1,6 +1,6 @@
 {
   "name": "meeting-insights-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "MCP server for the AudioCodes Meeting Insights Integration REST API",
   "type": "module",
   "private": true,
@@ -24,6 +24,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check:dist": "node scripts/check-dist.mjs",
+    "pack:mcpb": "node scripts/pack-mcpb.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
